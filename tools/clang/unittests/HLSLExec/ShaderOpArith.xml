@@ -1853,6 +1853,79 @@
       </Shader>
   </ShaderOp>>
 
+  <ShaderOp Name="GroupSharedLimitTest" CS="CS" DispatchX="1" DispatchY="1" DispatchZ="1">
+      <RootSignature>RootFlags(0), UAV(u0)</RootSignature>
+      <Resource Name="UAVBuffer0" Dimension="BUFFER" Width="512" InitialResourceState="COPY_DEST" Init="ByName" Flags="ALLOW_UNORDERED_ACCESS" TransitionTo="UNORDERED_ACCESS" ReadBack="true" Format="R32_TYPELESS" />
+      <RootValues>
+          <RootValue Index="0" ResName="UAVBuffer0" />
+      </RootValues>
+      <Shader Name="CS" Target="cs_6_10">
+          <![CDATA[// Shader source code will be set at runtime]]>
+      </Shader>
+  </ShaderOp>
+
+  <ShaderOp Name="GroupSharedLimitASTest" AS="AS" MS="MS" PS="PS" TopologyType="TRIANGLE">
+      <RootSignature>
+          RootFlags(0),
+          DescriptorTable(UAV(u0))
+      </RootSignature>
+      <Resource Name="UAVBuffer0" Dimension="BUFFER" Width="512" InitialResourceState="COPY_DEST" Init="ByName" Flags="ALLOW_UNORDERED_ACCESS" TransitionTo="UNORDERED_ACCESS" ReadBack="true" />
+      <Resource Name="RTarget" Dimension="TEXTURE2D" Width="4" Height="4" Format="R8G8B8A8_UNORM" Flags="ALLOW_RENDER_TARGET" InitialResourceState="COPY_DEST" ReadBack="false" />
+      <RootValues>
+          <RootValue HeapName="ResHeap" />
+      </RootValues>
+      <DescriptorHeap Name="ResHeap" Type="CBV_SRV_UAV">
+          <Descriptor Name="U0" Kind="UAV" ResName="UAVBuffer0" NumElements="4096" StructureByteStride="4" />
+      </DescriptorHeap>
+      <DescriptorHeap Name="RtvHeap" NumDescriptors="1" Type="RTV">
+          <Descriptor Name="RTarget" Kind="RTV" />
+      </DescriptorHeap>
+      <RenderTargets>
+          <RenderTarget Name="RTarget" />
+      </RenderTargets>
+      <Shader Name="AS" Target="as_6_10" EntryPoint="ASMain">
+          <![CDATA[// Shader source code will be set at runtime]]>
+      </Shader>
+      <Shader Name="MS" Target="ms_6_10" EntryPoint="MSMain" Text="@AS" />
+      <Shader Name="PS" Target="ps_6_0" EntryPoint="PSMain" Text="@AS" />
+  </ShaderOp>
+
+  <ShaderOp Name="GroupSharedLimitMSTest" MS="MS" PS="PS" TopologyType="TRIANGLE">
+      <RootSignature>
+          RootFlags(0),
+          DescriptorTable(UAV(u0))
+      </RootSignature>
+      <Resource Name="UAVBuffer0" Dimension="BUFFER" Width="512" InitialResourceState="COPY_DEST" Init="ByName" Flags="ALLOW_UNORDERED_ACCESS" TransitionTo="UNORDERED_ACCESS" ReadBack="true" />
+      <Resource Name="RTarget" Dimension="TEXTURE2D" Width="4" Height="4" Format="R8G8B8A8_UNORM" Flags="ALLOW_RENDER_TARGET" InitialResourceState="COPY_DEST" ReadBack="false" />
+      <RootValues>
+          <RootValue HeapName="ResHeap" />
+      </RootValues>
+      <DescriptorHeap Name="ResHeap" Type="CBV_SRV_UAV">
+          <Descriptor Name="U0" Kind="UAV" ResName="UAVBuffer0" NumElements="4096" StructureByteStride="4" />
+      </DescriptorHeap>
+      <DescriptorHeap Name="RtvHeap" NumDescriptors="1" Type="RTV">
+          <Descriptor Name="RTarget" Kind="RTV" />
+      </DescriptorHeap>
+      <RenderTargets>
+          <RenderTarget Name="RTarget" />
+      </RenderTargets>
+      <Shader Name="MS" Target="ms_6_10" EntryPoint="MSMain">
+          <![CDATA[// Shader source code will be set at runtime]]>
+      </Shader>
+      <Shader Name="PS" Target="ps_6_0" EntryPoint="PSMain" Text="@MS" />
+  </ShaderOp>
+
+  <ShaderOp Name="GroupWaveIndexTest" CS="CS">
+      <RootSignature>RootFlags(0), UAV(u0)</RootSignature>
+      <Resource Name="UAVBuffer0" Dimension="BUFFER" Width="32768" InitialResourceState="COPY_DEST" Init="ByName" Flags="ALLOW_UNORDERED_ACCESS" TransitionTo="UNORDERED_ACCESS" ReadBack="true" Format="R32_TYPELESS" />
+      <RootValues>
+          <RootValue Index="0" ResName="UAVBuffer0" />
+      </RootValues>
+      <Shader Name="CS" Target="cs_6_10">
+          <![CDATA[// Shader source code will be set at runtime]]>
+      </Shader>
+  </ShaderOp>
+
   <ShaderOp Name="PackUnpackOp" CS="CS" DispatchX="1" DispatchY="1">
     <RootSignature>RootFlags(0), UAV(u0), UAV(u1), UAV(u2)</RootSignature>
     <Resource Name="g_bufIn" Dimension="BUFFER" Width="1024" Flags="ALLOW_UNORDERED_ACCESS" InitialResourceState="COPY_DEST" TransitionTo="UNORDERED_ACCESS" Init="ByName" ReadBack="false" />
@@ -4156,6 +4229,10 @@ void MSMain(uint GID : SV_GroupIndex,
         float MakeDifferent(float A) { return A + 1.0f; }
         double MakeDifferent(double A) { return A + 1.0; }
 
+        min16float MakeDifferent(min16float A) { return A + (min16float)1.0f; }
+        min16int MakeDifferent(min16int A) { return A ^ 1; }
+        min16uint MakeDifferent(min16uint A) { return A ^ 1; }
+
         #if __HLSL_ENABLE_16_BIT
         uint16_t MakeDifferent(uint16_t A) { return A ^ 1; }
         int16_t MakeDifferent(int16_t A) { return A ^ 1; }
@@ -4480,10 +4557,6 @@ void MSMain(uint GID : SV_GroupIndex,
           Vector += ((TYPE)(LaneIndex * 2));
 
           vector<OUT_TYPE, NUM> Result = DERIVATIVE_FUNC(Vector);
-
-          // Prevents the above derivative call from being sunk into the if
-          // condition below. DXC Bug: https://github.com/microsoft/DirectXShaderCompiler/issues/8001
-          Result = WaveReadLaneAt(Result, 3);
 
           // For coarse derivatives, all lanes in the quad get the same result.
           // But for fine derivatives, each lane gets a different result. To

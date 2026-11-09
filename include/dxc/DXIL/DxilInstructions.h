@@ -693,6 +693,18 @@ struct LlvmInst_ExtractValue {
   bool isAllowed() const { return true; }
 };
 
+/// This instruction inserts into aggregate
+struct LlvmInst_InsertValue {
+  llvm::Instruction *Instr;
+  // Construction and identification
+  LlvmInst_InsertValue(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  operator bool() const {
+    return Instr->getOpcode() == llvm::Instruction::InsertValue;
+  }
+  // Validation support
+  bool isAllowed() const { return true; }
+};
+
 /// This instruction represents a landing pad
 struct LlvmInst_LandingPad {
   llvm::Instruction *Instr;
@@ -9919,236 +9931,6 @@ struct DxilInst_RawBufferVectorStore {
   }
 };
 
-/// This instruction Multiplies a MxK dimension matrix and a K sized input
-/// vector
-struct DxilInst_MatVecMul {
-  llvm::Instruction *Instr;
-  // Construction and identification
-  DxilInst_MatVecMul(llvm::Instruction *pInstr) : Instr(pInstr) {}
-  operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr, hlsl::OP::OpCode::MatVecMul);
-  }
-  // Validation support
-  bool isAllowed() const { return true; }
-  bool isArgumentListValid() const {
-    if (13 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
-      return false;
-    return true;
-  }
-  // Metadata
-  bool requiresUniformInputs() const { return false; }
-  // Operand indexes
-  enum OperandIdx {
-    arg_inputVector = 1,
-    arg_isInputUnsigned = 2,
-    arg_inputInterpretation = 3,
-    arg_matrixBuffer = 4,
-    arg_matrixOffset = 5,
-    arg_matrixIntepretation = 6,
-    arg_matrixM = 7,
-    arg_matrixK = 8,
-    arg_matrixLayout = 9,
-    arg_matrixTranspose = 10,
-    arg_matrixStride = 11,
-    arg_isOutputUnsigned = 12,
-  };
-  // Accessors
-  llvm::Value *get_inputVector() const { return Instr->getOperand(1); }
-  void set_inputVector(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_isInputUnsigned() const { return Instr->getOperand(2); }
-  void set_isInputUnsigned(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_inputInterpretation() const { return Instr->getOperand(3); }
-  void set_inputInterpretation(llvm::Value *val) { Instr->setOperand(3, val); }
-  llvm::Value *get_matrixBuffer() const { return Instr->getOperand(4); }
-  void set_matrixBuffer(llvm::Value *val) { Instr->setOperand(4, val); }
-  llvm::Value *get_matrixOffset() const { return Instr->getOperand(5); }
-  void set_matrixOffset(llvm::Value *val) { Instr->setOperand(5, val); }
-  llvm::Value *get_matrixIntepretation() const { return Instr->getOperand(6); }
-  void set_matrixIntepretation(llvm::Value *val) { Instr->setOperand(6, val); }
-  llvm::Value *get_matrixM() const { return Instr->getOperand(7); }
-  void set_matrixM(llvm::Value *val) { Instr->setOperand(7, val); }
-  llvm::Value *get_matrixK() const { return Instr->getOperand(8); }
-  void set_matrixK(llvm::Value *val) { Instr->setOperand(8, val); }
-  llvm::Value *get_matrixLayout() const { return Instr->getOperand(9); }
-  void set_matrixLayout(llvm::Value *val) { Instr->setOperand(9, val); }
-  llvm::Value *get_matrixTranspose() const { return Instr->getOperand(10); }
-  void set_matrixTranspose(llvm::Value *val) { Instr->setOperand(10, val); }
-  llvm::Value *get_matrixStride() const { return Instr->getOperand(11); }
-  void set_matrixStride(llvm::Value *val) { Instr->setOperand(11, val); }
-  llvm::Value *get_isOutputUnsigned() const { return Instr->getOperand(12); }
-  void set_isOutputUnsigned(llvm::Value *val) { Instr->setOperand(12, val); }
-};
-
-/// This instruction multiplies a MxK dimension matrix and a K sized input
-/// vector and adds an M-sized bias vector
-struct DxilInst_MatVecMulAdd {
-  llvm::Instruction *Instr;
-  // Construction and identification
-  DxilInst_MatVecMulAdd(llvm::Instruction *pInstr) : Instr(pInstr) {}
-  operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::MatVecMulAdd);
-  }
-  // Validation support
-  bool isAllowed() const { return true; }
-  bool isArgumentListValid() const {
-    if (16 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
-      return false;
-    return true;
-  }
-  // Metadata
-  bool requiresUniformInputs() const { return false; }
-  // Operand indexes
-  enum OperandIdx {
-    arg_inputVector = 1,
-    arg_isInputUnsigned = 2,
-    arg_inputInterpretation = 3,
-    arg_matrixBuffer = 4,
-    arg_matrixOffset = 5,
-    arg_matrixIntepretation = 6,
-    arg_matrixM = 7,
-    arg_matrixK = 8,
-    arg_matrixLayout = 9,
-    arg_matrixTranspose = 10,
-    arg_matrixStride = 11,
-    arg_biasBuffer = 12,
-    arg_biasOffset = 13,
-    arg_biasIntepretation = 14,
-    arg_isOutputUnsigned = 15,
-  };
-  // Accessors
-  llvm::Value *get_inputVector() const { return Instr->getOperand(1); }
-  void set_inputVector(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_isInputUnsigned() const { return Instr->getOperand(2); }
-  void set_isInputUnsigned(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_inputInterpretation() const { return Instr->getOperand(3); }
-  void set_inputInterpretation(llvm::Value *val) { Instr->setOperand(3, val); }
-  llvm::Value *get_matrixBuffer() const { return Instr->getOperand(4); }
-  void set_matrixBuffer(llvm::Value *val) { Instr->setOperand(4, val); }
-  llvm::Value *get_matrixOffset() const { return Instr->getOperand(5); }
-  void set_matrixOffset(llvm::Value *val) { Instr->setOperand(5, val); }
-  llvm::Value *get_matrixIntepretation() const { return Instr->getOperand(6); }
-  void set_matrixIntepretation(llvm::Value *val) { Instr->setOperand(6, val); }
-  llvm::Value *get_matrixM() const { return Instr->getOperand(7); }
-  void set_matrixM(llvm::Value *val) { Instr->setOperand(7, val); }
-  llvm::Value *get_matrixK() const { return Instr->getOperand(8); }
-  void set_matrixK(llvm::Value *val) { Instr->setOperand(8, val); }
-  llvm::Value *get_matrixLayout() const { return Instr->getOperand(9); }
-  void set_matrixLayout(llvm::Value *val) { Instr->setOperand(9, val); }
-  llvm::Value *get_matrixTranspose() const { return Instr->getOperand(10); }
-  void set_matrixTranspose(llvm::Value *val) { Instr->setOperand(10, val); }
-  llvm::Value *get_matrixStride() const { return Instr->getOperand(11); }
-  void set_matrixStride(llvm::Value *val) { Instr->setOperand(11, val); }
-  llvm::Value *get_biasBuffer() const { return Instr->getOperand(12); }
-  void set_biasBuffer(llvm::Value *val) { Instr->setOperand(12, val); }
-  llvm::Value *get_biasOffset() const { return Instr->getOperand(13); }
-  void set_biasOffset(llvm::Value *val) { Instr->setOperand(13, val); }
-  llvm::Value *get_biasIntepretation() const { return Instr->getOperand(14); }
-  void set_biasIntepretation(llvm::Value *val) { Instr->setOperand(14, val); }
-  llvm::Value *get_isOutputUnsigned() const { return Instr->getOperand(15); }
-  void set_isOutputUnsigned(llvm::Value *val) { Instr->setOperand(15, val); }
-};
-
-/// This instruction Computes the outer product between column vectors and an
-/// MxN matrix is accumulated component-wise atomically (with device scope) in
-/// memory
-struct DxilInst_OuterProductAccumulate {
-  llvm::Instruction *Instr;
-  // Construction and identification
-  DxilInst_OuterProductAccumulate(llvm::Instruction *pInstr) : Instr(pInstr) {}
-  operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::OuterProductAccumulate);
-  }
-  // Validation support
-  bool isAllowed() const { return true; }
-  bool isArgumentListValid() const {
-    if (8 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
-      return false;
-    return true;
-  }
-  // Metadata
-  bool requiresUniformInputs() const { return false; }
-  // Operand indexes
-  enum OperandIdx {
-    arg_inputVector1 = 1,
-    arg_inputVector2 = 2,
-    arg_matrixBuffer = 3,
-    arg_matrixOffset = 4,
-    arg_matrixIntepretation = 5,
-    arg_matrixLayout = 6,
-    arg_matrixStride = 7,
-  };
-  // Accessors
-  llvm::Value *get_inputVector1() const { return Instr->getOperand(1); }
-  void set_inputVector1(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_inputVector2() const { return Instr->getOperand(2); }
-  void set_inputVector2(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_matrixBuffer() const { return Instr->getOperand(3); }
-  void set_matrixBuffer(llvm::Value *val) { Instr->setOperand(3, val); }
-  llvm::Value *get_matrixOffset() const { return Instr->getOperand(4); }
-  void set_matrixOffset(llvm::Value *val) { Instr->setOperand(4, val); }
-  llvm::Value *get_matrixIntepretation() const { return Instr->getOperand(5); }
-  void set_matrixIntepretation(llvm::Value *val) { Instr->setOperand(5, val); }
-  int32_t get_matrixIntepretation_val() const {
-    return (int32_t)(llvm::dyn_cast<llvm::ConstantInt>(Instr->getOperand(5))
-                         ->getZExtValue());
-  }
-  void set_matrixIntepretation_val(int32_t val) {
-    Instr->setOperand(5, llvm::Constant::getIntegerValue(
-                             llvm::IntegerType::get(Instr->getContext(), 32),
-                             llvm::APInt(32, (uint64_t)val)));
-  }
-  llvm::Value *get_matrixLayout() const { return Instr->getOperand(6); }
-  void set_matrixLayout(llvm::Value *val) { Instr->setOperand(6, val); }
-  int32_t get_matrixLayout_val() const {
-    return (int32_t)(llvm::dyn_cast<llvm::ConstantInt>(Instr->getOperand(6))
-                         ->getZExtValue());
-  }
-  void set_matrixLayout_val(int32_t val) {
-    Instr->setOperand(6, llvm::Constant::getIntegerValue(
-                             llvm::IntegerType::get(Instr->getContext(), 32),
-                             llvm::APInt(32, (uint64_t)val)));
-  }
-  llvm::Value *get_matrixStride() const { return Instr->getOperand(7); }
-  void set_matrixStride(llvm::Value *val) { Instr->setOperand(7, val); }
-};
-
-/// This instruction Accumulates the components of a vector component-wise
-/// atomically (with device scope) to the corresponding elements of an array in
-/// memory
-struct DxilInst_VectorAccumulate {
-  llvm::Instruction *Instr;
-  // Construction and identification
-  DxilInst_VectorAccumulate(llvm::Instruction *pInstr) : Instr(pInstr) {}
-  operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::VectorAccumulate);
-  }
-  // Validation support
-  bool isAllowed() const { return true; }
-  bool isArgumentListValid() const {
-    if (4 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
-      return false;
-    return true;
-  }
-  // Metadata
-  bool requiresUniformInputs() const { return false; }
-  // Operand indexes
-  enum OperandIdx {
-    arg_inputVector = 1,
-    arg_arrayBuffer = 2,
-    arg_arrayOffset = 3,
-  };
-  // Accessors
-  llvm::Value *get_inputVector() const { return Instr->getOperand(1); }
-  void set_inputVector(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_arrayBuffer() const { return Instr->getOperand(2); }
-  void set_arrayBuffer(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_arrayOffset() const { return Instr->getOperand(3); }
-  void set_arrayOffset(llvm::Value *val) { Instr->setOperand(3, val); }
-};
-
 /// This instruction Bitwise AND reduction of the vector returning a scalar
 struct DxilInst_VectorReduceAnd {
   llvm::Instruction *Instr;
@@ -10230,26 +10012,6 @@ struct DxilInst_FDot {
   void set_a(llvm::Value *val) { Instr->setOperand(1, val); }
   llvm::Value *get_b() const { return Instr->getOperand(2); }
   void set_b(llvm::Value *val) { Instr->setOperand(2, val); }
-};
-
-/// This instruction nop does nothing
-struct DxilInst_ExperimentalNop {
-  llvm::Instruction *Instr;
-  // Construction and identification
-  DxilInst_ExperimentalNop(llvm::Instruction *pInstr) : Instr(pInstr) {}
-  operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::ExperimentalNop);
-  }
-  // Validation support
-  bool isAllowed() const { return true; }
-  bool isArgumentListValid() const {
-    if (1 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
-      return false;
-    return true;
-  }
-  // Metadata
-  bool requiresUniformInputs() const { return false; }
 };
 
 /// This instruction returns the index of the wave in the thread group
@@ -10500,64 +10262,16 @@ struct DxilInst_HitObject_TriangleObjectPosition {
   void set_hitObject(llvm::Value *val) { Instr->setOperand(1, val); }
 };
 
-/// This instruction creates a handle to a Matrix
-struct DxilInst_CreateMatrix {
+/// This instruction Returns the resulting matrix from multiplying A and B and
+/// accumulating into C
+struct DxilInst_LinAlgMatrixMultiplyAccumulate {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_CreateMatrix(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixMultiplyAccumulate(llvm::Instruction *pInstr)
+      : Instr(pInstr) {}
   operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::CreateMatrix);
-  }
-  // Validation support
-  bool isAllowed() const { return true; }
-  bool isArgumentListValid() const {
-    if (1 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
-      return false;
-    return true;
-  }
-  // Metadata
-  bool requiresUniformInputs() const { return false; }
-};
-
-/// This instruction fills a matrix with a scalar value
-struct DxilInst_FillMatrix {
-  llvm::Instruction *Instr;
-  // Construction and identification
-  DxilInst_FillMatrix(llvm::Instruction *pInstr) : Instr(pInstr) {}
-  operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr, hlsl::OP::OpCode::FillMatrix);
-  }
-  // Validation support
-  bool isAllowed() const { return true; }
-  bool isArgumentListValid() const {
-    if (3 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
-      return false;
-    return true;
-  }
-  // Metadata
-  bool requiresUniformInputs() const { return false; }
-  // Operand indexes
-  enum OperandIdx {
-    arg_matrixRef = 1,
-    arg_value = 2,
-  };
-  // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_value() const { return Instr->getOperand(2); }
-  void set_value(llvm::Value *val) { Instr->setOperand(2, val); }
-};
-
-/// This instruction Converts and copies the element and use type of the source
-/// matrix to the destination matrix with optional transpose
-struct DxilInst_CopyConvertMatrix {
-  llvm::Instruction *Instr;
-  // Construction and identification
-  DxilInst_CopyConvertMatrix(llvm::Instruction *pInstr) : Instr(pInstr) {}
-  operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::CopyConvertMatrix);
+    return hlsl::OP::IsDxilOpFuncCallInst(
+        Instr, hlsl::OP::OpCode::LinAlgMatrixMultiplyAccumulate);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10570,28 +10284,89 @@ struct DxilInst_CopyConvertMatrix {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_destMatrixRef = 1,
-    arg_srcMatrixRef = 2,
-    arg_transpose = 3,
+    arg_matrixA = 1,
+    arg_matrixB = 2,
+    arg_matrixC = 3,
   };
   // Accessors
-  llvm::Value *get_destMatrixRef() const { return Instr->getOperand(1); }
-  void set_destMatrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_srcMatrixRef() const { return Instr->getOperand(2); }
-  void set_srcMatrixRef(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_transpose() const { return Instr->getOperand(3); }
-  void set_transpose(llvm::Value *val) { Instr->setOperand(3, val); }
+  llvm::Value *get_matrixA() const { return Instr->getOperand(1); }
+  void set_matrixA(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrixB() const { return Instr->getOperand(2); }
+  void set_matrixB(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_matrixC() const { return Instr->getOperand(3); }
+  void set_matrixC(llvm::Value *val) { Instr->setOperand(3, val); }
+};
+
+/// This instruction fills a matrix with a scalar value
+struct DxilInst_LinAlgFillMatrix {
+  llvm::Instruction *Instr;
+  // Construction and identification
+  DxilInst_LinAlgFillMatrix(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  operator bool() const {
+    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
+                                          hlsl::OP::OpCode::LinAlgFillMatrix);
+  }
+  // Validation support
+  bool isAllowed() const { return true; }
+  bool isArgumentListValid() const {
+    if (3 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+      return false;
+    return true;
+  }
+  // Metadata
+  bool requiresUniformInputs() const { return false; }
+  // Operand indexes
+  enum OperandIdx {
+    arg_isInputSigned = 1,
+    arg_value = 2,
+  };
+  // Accessors
+  llvm::Value *get_isInputSigned() const { return Instr->getOperand(1); }
+  void set_isInputSigned(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_value() const { return Instr->getOperand(2); }
+  void set_value(llvm::Value *val) { Instr->setOperand(2, val); }
+};
+
+/// This instruction Converts and copies the element and use type of the source
+/// matrix to the destination matrix with optional transpose
+struct DxilInst_LinAlgCopyConvertMatrix {
+  llvm::Instruction *Instr;
+  // Construction and identification
+  DxilInst_LinAlgCopyConvertMatrix(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  operator bool() const {
+    return hlsl::OP::IsDxilOpFuncCallInst(
+        Instr, hlsl::OP::OpCode::LinAlgCopyConvertMatrix);
+  }
+  // Validation support
+  bool isAllowed() const { return true; }
+  bool isArgumentListValid() const {
+    if (3 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+      return false;
+    return true;
+  }
+  // Metadata
+  bool requiresUniformInputs() const { return false; }
+  // Operand indexes
+  enum OperandIdx {
+    arg_srcMatrix = 1,
+    arg_transpose = 2,
+  };
+  // Accessors
+  llvm::Value *get_srcMatrix() const { return Instr->getOperand(1); }
+  void set_srcMatrix(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_transpose() const { return Instr->getOperand(2); }
+  void set_transpose(llvm::Value *val) { Instr->setOperand(2, val); }
 };
 
 /// This instruction fills a matrix with data from a [RW]ByteAddressBuffer
-struct DxilInst_MatrixLoadFromDescriptor {
+struct DxilInst_LinAlgMatrixLoadFromDescriptor {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixLoadFromDescriptor(llvm::Instruction *pInstr)
+  DxilInst_LinAlgMatrixLoadFromDescriptor(llvm::Instruction *pInstr)
       : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::MatrixLoadFromDescriptor);
+        Instr, hlsl::OP::OpCode::LinAlgMatrixLoadFromDescriptor);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10604,38 +10379,39 @@ struct DxilInst_MatrixLoadFromDescriptor {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
-    arg_handle = 2,
-    arg_offset = 3,
-    arg_stride = 4,
-    arg_layout = 5,
+    arg_handle = 1,
+    arg_offset = 2,
+    arg_stride = 3,
+    arg_layout = 4,
+    arg_align = 5,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_handle() const { return Instr->getOperand(2); }
-  void set_handle(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_offset() const { return Instr->getOperand(3); }
-  void set_offset(llvm::Value *val) { Instr->setOperand(3, val); }
-  llvm::Value *get_stride() const { return Instr->getOperand(4); }
-  void set_stride(llvm::Value *val) { Instr->setOperand(4, val); }
-  llvm::Value *get_layout() const { return Instr->getOperand(5); }
-  void set_layout(llvm::Value *val) { Instr->setOperand(5, val); }
+  llvm::Value *get_handle() const { return Instr->getOperand(1); }
+  void set_handle(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_offset() const { return Instr->getOperand(2); }
+  void set_offset(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_stride() const { return Instr->getOperand(3); }
+  void set_stride(llvm::Value *val) { Instr->setOperand(3, val); }
+  llvm::Value *get_layout() const { return Instr->getOperand(4); }
+  void set_layout(llvm::Value *val) { Instr->setOperand(4, val); }
+  llvm::Value *get_align() const { return Instr->getOperand(5); }
+  void set_align(llvm::Value *val) { Instr->setOperand(5, val); }
 };
 
 /// This instruction fills a matrix with data from a groupshared array
-struct DxilInst_MatrixLoadFromMemory {
+struct DxilInst_LinAlgMatrixLoadFromMemory {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixLoadFromMemory(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixLoadFromMemory(llvm::Instruction *pInstr)
+      : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::MatrixLoadFromMemory);
+        Instr, hlsl::OP::OpCode::LinAlgMatrixLoadFromMemory);
   }
   // Validation support
   bool isAllowed() const { return true; }
   bool isArgumentListValid() const {
-    if (6 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+    if (5 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
       return false;
     return true;
   }
@@ -10643,34 +10419,31 @@ struct DxilInst_MatrixLoadFromMemory {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
-    arg_groupsharedArr = 2,
-    arg_offset = 3,
-    arg_stride = 4,
-    arg_layout = 5,
+    arg_memory = 1,
+    arg_offset = 2,
+    arg_stride = 3,
+    arg_layout = 4,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_groupsharedArr() const { return Instr->getOperand(2); }
-  void set_groupsharedArr(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_offset() const { return Instr->getOperand(3); }
-  void set_offset(llvm::Value *val) { Instr->setOperand(3, val); }
-  llvm::Value *get_stride() const { return Instr->getOperand(4); }
-  void set_stride(llvm::Value *val) { Instr->setOperand(4, val); }
-  llvm::Value *get_layout() const { return Instr->getOperand(5); }
-  void set_layout(llvm::Value *val) { Instr->setOperand(5, val); }
+  llvm::Value *get_memory() const { return Instr->getOperand(1); }
+  void set_memory(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_offset() const { return Instr->getOperand(2); }
+  void set_offset(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_stride() const { return Instr->getOperand(3); }
+  void set_stride(llvm::Value *val) { Instr->setOperand(3, val); }
+  llvm::Value *get_layout() const { return Instr->getOperand(4); }
+  void set_layout(llvm::Value *val) { Instr->setOperand(4, val); }
 };
 
 /// This instruction returns the number of elements stored in thread-local
 /// storage on the active thread for the provided matrix
-struct DxilInst_MatrixLength {
+struct DxilInst_LinAlgMatrixLength {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixLength(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixLength(llvm::Instruction *pInstr) : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::MatrixLength);
+                                          hlsl::OP::OpCode::LinAlgMatrixLength);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10683,22 +10456,23 @@ struct DxilInst_MatrixLength {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
+    arg_matrix = 1,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
 };
 
 /// This instruction returns a two element vector containing the column and row
 /// of the matrix that the thread-local index corresponds to
-struct DxilInst_MatrixGetCoordinate {
+struct DxilInst_LinAlgMatrixGetCoordinate {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixGetCoordinate(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixGetCoordinate(llvm::Instruction *pInstr)
+      : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::MatrixGetCoordinate);
+        Instr, hlsl::OP::OpCode::LinAlgMatrixGetCoordinate);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10711,25 +10485,25 @@ struct DxilInst_MatrixGetCoordinate {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
+    arg_matrix = 1,
     arg_threadLocalIndex = 2,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
   llvm::Value *get_threadLocalIndex() const { return Instr->getOperand(2); }
   void set_threadLocalIndex(llvm::Value *val) { Instr->setOperand(2, val); }
 };
 
 /// This instruction returns the element of the matrix corresponding to the
 /// provided thread-local index
-struct DxilInst_MatrixGetElement {
+struct DxilInst_LinAlgMatrixGetElement {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixGetElement(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixGetElement(llvm::Instruction *pInstr) : Instr(pInstr) {}
   operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::MatrixGetElement);
+    return hlsl::OP::IsDxilOpFuncCallInst(
+        Instr, hlsl::OP::OpCode::LinAlgMatrixGetElement);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10742,25 +10516,25 @@ struct DxilInst_MatrixGetElement {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
+    arg_matrix = 1,
     arg_threadLocalIndex = 2,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
   llvm::Value *get_threadLocalIndex() const { return Instr->getOperand(2); }
   void set_threadLocalIndex(llvm::Value *val) { Instr->setOperand(2, val); }
 };
 
 /// This instruction sets the element of the matrix corresponding to the
 /// provided thread-local index
-struct DxilInst_MatrixSetElement {
+struct DxilInst_LinAlgMatrixSetElement {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixSetElement(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixSetElement(llvm::Instruction *pInstr) : Instr(pInstr) {}
   operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::MatrixSetElement);
+    return hlsl::OP::IsDxilOpFuncCallInst(
+        Instr, hlsl::OP::OpCode::LinAlgMatrixSetElement);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10773,13 +10547,13 @@ struct DxilInst_MatrixSetElement {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
+    arg_matrix = 1,
     arg_threadLocalIndex = 2,
     arg_value = 3,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
   llvm::Value *get_threadLocalIndex() const { return Instr->getOperand(2); }
   void set_threadLocalIndex(llvm::Value *val) { Instr->setOperand(2, val); }
   llvm::Value *get_value() const { return Instr->getOperand(3); }
@@ -10787,18 +10561,19 @@ struct DxilInst_MatrixSetElement {
 };
 
 /// This instruction stores a matrix to a RWByteAddressBuffer
-struct DxilInst_MatrixStoreToDescriptor {
+struct DxilInst_LinAlgMatrixStoreToDescriptor {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixStoreToDescriptor(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixStoreToDescriptor(llvm::Instruction *pInstr)
+      : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::MatrixStoreToDescriptor);
+        Instr, hlsl::OP::OpCode::LinAlgMatrixStoreToDescriptor);
   }
   // Validation support
   bool isAllowed() const { return true; }
   bool isArgumentListValid() const {
-    if (6 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+    if (7 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
       return false;
     return true;
   }
@@ -10806,15 +10581,16 @@ struct DxilInst_MatrixStoreToDescriptor {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
+    arg_matrix = 1,
     arg_handle = 2,
     arg_offset = 3,
     arg_stride = 4,
     arg_layout = 5,
+    arg_align = 6,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
   llvm::Value *get_handle() const { return Instr->getOperand(2); }
   void set_handle(llvm::Value *val) { Instr->setOperand(2, val); }
   llvm::Value *get_offset() const { return Instr->getOperand(3); }
@@ -10823,16 +10599,19 @@ struct DxilInst_MatrixStoreToDescriptor {
   void set_stride(llvm::Value *val) { Instr->setOperand(4, val); }
   llvm::Value *get_layout() const { return Instr->getOperand(5); }
   void set_layout(llvm::Value *val) { Instr->setOperand(5, val); }
+  llvm::Value *get_align() const { return Instr->getOperand(6); }
+  void set_align(llvm::Value *val) { Instr->setOperand(6, val); }
 };
 
 /// This instruction stores a matrix to groupshared memory
-struct DxilInst_MatrixStoreToMemory {
+struct DxilInst_LinAlgMatrixStoreToMemory {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixStoreToMemory(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixStoreToMemory(llvm::Instruction *pInstr)
+      : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::MatrixStoreToMemory);
+        Instr, hlsl::OP::OpCode::LinAlgMatrixStoreToMemory);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10845,17 +10624,17 @@ struct DxilInst_MatrixStoreToMemory {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
-    arg_groupsharedArr = 2,
+    arg_matrix = 1,
+    arg_memory = 2,
     arg_offset = 3,
     arg_stride = 4,
     arg_layout = 5,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_groupsharedArr() const { return Instr->getOperand(2); }
-  void set_groupsharedArr(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_memory() const { return Instr->getOperand(2); }
+  void set_memory(llvm::Value *val) { Instr->setOperand(2, val); }
   llvm::Value *get_offset() const { return Instr->getOperand(3); }
   void set_offset(llvm::Value *val) { Instr->setOperand(3, val); }
   llvm::Value *get_stride() const { return Instr->getOperand(4); }
@@ -10866,14 +10645,14 @@ struct DxilInst_MatrixStoreToMemory {
 
 /// This instruction returns comptime 0 when accumulator matrix are A layout, 1
 /// when B layout
-struct DxilInst_MatrixQueryAccumulatorLayout {
+struct DxilInst_LinAlgMatrixQueryAccumulatorLayout {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixQueryAccumulatorLayout(llvm::Instruction *pInstr)
+  DxilInst_LinAlgMatrixQueryAccumulatorLayout(llvm::Instruction *pInstr)
       : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::MatrixQueryAccumulatorLayout);
+        Instr, hlsl::OP::OpCode::LinAlgMatrixQueryAccumulatorLayout);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10886,48 +10665,14 @@ struct DxilInst_MatrixQueryAccumulatorLayout {
   bool requiresUniformInputs() const { return false; }
 };
 
-/// This instruction applies a multiplication op to matrix C using A and B as
-/// parameters
-struct DxilInst_MatrixMulOp {
+/// This instruction Returns the resulting matrix from multiplying A and B
+struct DxilInst_LinAlgMatrixMultiply {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixMulOp(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixMultiply(llvm::Instruction *pInstr) : Instr(pInstr) {}
   operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr, hlsl::OP::OpCode::MatrixMulOp);
-  }
-  // Validation support
-  bool isAllowed() const { return true; }
-  bool isArgumentListValid() const {
-    if (4 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
-      return false;
-    return true;
-  }
-  // Metadata
-  bool requiresUniformInputs() const { return false; }
-  // Operand indexes
-  enum OperandIdx {
-    arg_matrixRefA = 1,
-    arg_matrixRefB = 2,
-    arg_matrixRefC = 3,
-  };
-  // Accessors
-  llvm::Value *get_matrixRefA() const { return Instr->getOperand(1); }
-  void set_matrixRefA(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_matrixRefB() const { return Instr->getOperand(2); }
-  void set_matrixRefB(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_matrixRefC() const { return Instr->getOperand(3); }
-  void set_matrixRefC(llvm::Value *val) { Instr->setOperand(3, val); }
-};
-
-/// This instruction accumulate A or B matrix into Accumulator matrix following
-/// LHS += RHS
-struct DxilInst_MatrixAccumulate {
-  llvm::Instruction *Instr;
-  // Construction and identification
-  DxilInst_MatrixAccumulate(llvm::Instruction *pInstr) : Instr(pInstr) {}
-  operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::MatrixAccumulate);
+    return hlsl::OP::IsDxilOpFuncCallInst(
+        Instr, hlsl::OP::OpCode::LinAlgMatrixMultiply);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -10940,30 +10685,61 @@ struct DxilInst_MatrixAccumulate {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRefRHS = 1,
-    arg_matrixRefLHS = 2,
+    arg_matrixA = 1,
+    arg_matrixB = 2,
   };
   // Accessors
-  llvm::Value *get_matrixRefRHS() const { return Instr->getOperand(1); }
-  void set_matrixRefRHS(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_matrixRefLHS() const { return Instr->getOperand(2); }
-  void set_matrixRefLHS(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_matrixA() const { return Instr->getOperand(1); }
+  void set_matrixA(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrixB() const { return Instr->getOperand(2); }
+  void set_matrixB(llvm::Value *val) { Instr->setOperand(2, val); }
+};
+
+/// This instruction accumulate A or B matrix into Accumulator matrix following
+/// LHS += RHS
+struct DxilInst_LinAlgMatrixAccumulate {
+  llvm::Instruction *Instr;
+  // Construction and identification
+  DxilInst_LinAlgMatrixAccumulate(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  operator bool() const {
+    return hlsl::OP::IsDxilOpFuncCallInst(
+        Instr, hlsl::OP::OpCode::LinAlgMatrixAccumulate);
+  }
+  // Validation support
+  bool isAllowed() const { return true; }
+  bool isArgumentListValid() const {
+    if (3 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+      return false;
+    return true;
+  }
+  // Metadata
+  bool requiresUniformInputs() const { return false; }
+  // Operand indexes
+  enum OperandIdx {
+    arg_matrixLHS = 1,
+    arg_matrixRHS = 2,
+  };
+  // Accessors
+  llvm::Value *get_matrixLHS() const { return Instr->getOperand(1); }
+  void set_matrixLHS(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrixRHS() const { return Instr->getOperand(2); }
+  void set_matrixRHS(llvm::Value *val) { Instr->setOperand(2, val); }
 };
 
 /// This instruction Multiplies a MxK dimension matrix and a K sized input
 /// vector
-struct DxilInst_MatrixVecMul {
+struct DxilInst_LinAlgMatVecMul {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixVecMul(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatVecMul(llvm::Instruction *pInstr) : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::MatrixVecMul);
+                                          hlsl::OP::OpCode::LinAlgMatVecMul);
   }
   // Validation support
   bool isAllowed() const { return true; }
   bool isArgumentListValid() const {
-    if (4 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+    if (5 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
       return false;
     return true;
   }
@@ -10971,28 +10747,31 @@ struct DxilInst_MatrixVecMul {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
-    arg_inputVector = 2,
-    arg_interpretation = 3,
+    arg_matrix = 1,
+    arg_isOutputSigned = 2,
+    arg_inputVector = 3,
+    arg_interpretation = 4,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_inputVector() const { return Instr->getOperand(2); }
-  void set_inputVector(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_interpretation() const { return Instr->getOperand(3); }
-  void set_interpretation(llvm::Value *val) { Instr->setOperand(3, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_isOutputSigned() const { return Instr->getOperand(2); }
+  void set_isOutputSigned(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_inputVector() const { return Instr->getOperand(3); }
+  void set_inputVector(llvm::Value *val) { Instr->setOperand(3, val); }
+  llvm::Value *get_interpretation() const { return Instr->getOperand(4); }
+  void set_interpretation(llvm::Value *val) { Instr->setOperand(4, val); }
 };
 
 /// This instruction Multiplies a MxK dimension matrix and a K sized input
 /// vector then adds a M sized bias vector
-struct DxilInst_MatrixVecMulAdd {
+struct DxilInst_LinAlgMatVecMulAdd {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixVecMulAdd(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatVecMulAdd(llvm::Instruction *pInstr) : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::MatrixVecMulAdd);
+                                          hlsl::OP::OpCode::LinAlgMatVecMulAdd);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -11005,39 +10784,39 @@ struct DxilInst_MatrixVecMulAdd {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
-    arg_inputVector = 2,
-    arg_inputInterpretation = 3,
-    arg_biasVector = 4,
-    arg_biasInterpretation = 5,
+    arg_matrix = 1,
+    arg_isOutputSigned = 2,
+    arg_inputVector = 3,
+    arg_inputInterpretation = 4,
+    arg_biasVector = 5,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_inputVector() const { return Instr->getOperand(2); }
-  void set_inputVector(llvm::Value *val) { Instr->setOperand(2, val); }
-  llvm::Value *get_inputInterpretation() const { return Instr->getOperand(3); }
-  void set_inputInterpretation(llvm::Value *val) { Instr->setOperand(3, val); }
-  llvm::Value *get_biasVector() const { return Instr->getOperand(4); }
-  void set_biasVector(llvm::Value *val) { Instr->setOperand(4, val); }
-  llvm::Value *get_biasInterpretation() const { return Instr->getOperand(5); }
-  void set_biasInterpretation(llvm::Value *val) { Instr->setOperand(5, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_isOutputSigned() const { return Instr->getOperand(2); }
+  void set_isOutputSigned(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_inputVector() const { return Instr->getOperand(3); }
+  void set_inputVector(llvm::Value *val) { Instr->setOperand(3, val); }
+  llvm::Value *get_inputInterpretation() const { return Instr->getOperand(4); }
+  void set_inputInterpretation(llvm::Value *val) { Instr->setOperand(4, val); }
+  llvm::Value *get_biasVector() const { return Instr->getOperand(5); }
+  void set_biasVector(llvm::Value *val) { Instr->setOperand(5, val); }
 };
 
 /// This instruction accumulates a matrix to a RWByteAddressBuffer
-struct DxilInst_MatrixAccumulateToDescriptor {
+struct DxilInst_LinAlgMatrixAccumulateToDescriptor {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixAccumulateToDescriptor(llvm::Instruction *pInstr)
+  DxilInst_LinAlgMatrixAccumulateToDescriptor(llvm::Instruction *pInstr)
       : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::MatrixAccumulateToDescriptor);
+        Instr, hlsl::OP::OpCode::LinAlgMatrixAccumulateToDescriptor);
   }
   // Validation support
   bool isAllowed() const { return true; }
   bool isArgumentListValid() const {
-    if (6 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+    if (7 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
       return false;
     return true;
   }
@@ -11045,15 +10824,16 @@ struct DxilInst_MatrixAccumulateToDescriptor {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
+    arg_matrix = 1,
     arg_handle = 2,
     arg_offset = 3,
     arg_stride = 4,
     arg_layout = 5,
+    arg_align = 6,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
   llvm::Value *get_handle() const { return Instr->getOperand(2); }
   void set_handle(llvm::Value *val) { Instr->setOperand(2, val); }
   llvm::Value *get_offset() const { return Instr->getOperand(3); }
@@ -11062,17 +10842,19 @@ struct DxilInst_MatrixAccumulateToDescriptor {
   void set_stride(llvm::Value *val) { Instr->setOperand(4, val); }
   llvm::Value *get_layout() const { return Instr->getOperand(5); }
   void set_layout(llvm::Value *val) { Instr->setOperand(5, val); }
+  llvm::Value *get_align() const { return Instr->getOperand(6); }
+  void set_align(llvm::Value *val) { Instr->setOperand(6, val); }
 };
 
 /// This instruction accumulates a matrix to groupshared memory
-struct DxilInst_MatrixAccumulateToMemory {
+struct DxilInst_LinAlgMatrixAccumulateToMemory {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixAccumulateToMemory(llvm::Instruction *pInstr)
+  DxilInst_LinAlgMatrixAccumulateToMemory(llvm::Instruction *pInstr)
       : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(
-        Instr, hlsl::OP::OpCode::MatrixAccumulateToMemory);
+        Instr, hlsl::OP::OpCode::LinAlgMatrixAccumulateToMemory);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -11085,17 +10867,17 @@ struct DxilInst_MatrixAccumulateToMemory {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
-    arg_groupsharedArr = 2,
+    arg_matrix = 1,
+    arg_memory = 2,
     arg_offset = 3,
     arg_stride = 4,
     arg_layout = 5,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
-  llvm::Value *get_groupsharedArr() const { return Instr->getOperand(2); }
-  void set_groupsharedArr(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_matrix() const { return Instr->getOperand(1); }
+  void set_matrix(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_memory() const { return Instr->getOperand(2); }
+  void set_memory(llvm::Value *val) { Instr->setOperand(2, val); }
   llvm::Value *get_offset() const { return Instr->getOperand(3); }
   void set_offset(llvm::Value *val) { Instr->setOperand(3, val); }
   llvm::Value *get_stride() const { return Instr->getOperand(4); }
@@ -11104,15 +10886,16 @@ struct DxilInst_MatrixAccumulateToMemory {
   void set_layout(llvm::Value *val) { Instr->setOperand(5, val); }
 };
 
-/// This instruction Outer products an M sized vector and a K sized vector
-/// producing an MxK matrix
-struct DxilInst_MatrixOuterProduct {
+/// This instruction Outer products an M sized vector and a N sized vector
+/// producing an MxN matrix
+struct DxilInst_LinAlgMatrixOuterProduct {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_MatrixOuterProduct(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_LinAlgMatrixOuterProduct(llvm::Instruction *pInstr)
+      : Instr(pInstr) {}
   operator bool() const {
-    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::MatrixOuterProduct);
+    return hlsl::OP::IsDxilOpFuncCallInst(
+        Instr, hlsl::OP::OpCode::LinAlgMatrixOuterProduct);
   }
   // Validation support
   bool isAllowed() const { return true; }
@@ -11125,20 +10908,91 @@ struct DxilInst_MatrixOuterProduct {
   bool requiresUniformInputs() const { return false; }
   // Operand indexes
   enum OperandIdx {
-    arg_matrixRef = 1,
+    arg_isInputSigned = 1,
     arg_vectorA = 2,
     arg_vectorB = 3,
   };
   // Accessors
-  llvm::Value *get_matrixRef() const { return Instr->getOperand(1); }
-  void set_matrixRef(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_isInputSigned() const { return Instr->getOperand(1); }
+  void set_isInputSigned(llvm::Value *val) { Instr->setOperand(1, val); }
   llvm::Value *get_vectorA() const { return Instr->getOperand(2); }
   void set_vectorA(llvm::Value *val) { Instr->setOperand(2, val); }
   llvm::Value *get_vectorB() const { return Instr->getOperand(3); }
   void set_vectorB(llvm::Value *val) { Instr->setOperand(3, val); }
 };
 
-/// This instruction triggers a breakpoint if a debugger is attached
+/// This instruction Convert vector components from one interpretation to
+/// another
+struct DxilInst_LinAlgConvert {
+  llvm::Instruction *Instr;
+  // Construction and identification
+  DxilInst_LinAlgConvert(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  operator bool() const {
+    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
+                                          hlsl::OP::OpCode::LinAlgConvert);
+  }
+  // Validation support
+  bool isAllowed() const { return true; }
+  bool isArgumentListValid() const {
+    if (4 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+      return false;
+    return true;
+  }
+  // Metadata
+  bool requiresUniformInputs() const { return false; }
+  // Operand indexes
+  enum OperandIdx {
+    arg_inputVector = 1,
+    arg_inputInterpretation = 2,
+    arg_outputInterpretation = 3,
+  };
+  // Accessors
+  llvm::Value *get_inputVector() const { return Instr->getOperand(1); }
+  void set_inputVector(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_inputInterpretation() const { return Instr->getOperand(2); }
+  void set_inputInterpretation(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_outputInterpretation() const { return Instr->getOperand(3); }
+  void set_outputInterpretation(llvm::Value *val) { Instr->setOperand(3, val); }
+};
+
+/// This instruction Accumulates given vector to the buffer at the given offset
+struct DxilInst_LinAlgVectorAccumulateToDescriptor {
+  llvm::Instruction *Instr;
+  // Construction and identification
+  DxilInst_LinAlgVectorAccumulateToDescriptor(llvm::Instruction *pInstr)
+      : Instr(pInstr) {}
+  operator bool() const {
+    return hlsl::OP::IsDxilOpFuncCallInst(
+        Instr, hlsl::OP::OpCode::LinAlgVectorAccumulateToDescriptor);
+  }
+  // Validation support
+  bool isAllowed() const { return true; }
+  bool isArgumentListValid() const {
+    if (5 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+      return false;
+    return true;
+  }
+  // Metadata
+  bool requiresUniformInputs() const { return false; }
+  // Operand indexes
+  enum OperandIdx {
+    arg_handle = 1,
+    arg_offset = 2,
+    arg_align = 3,
+    arg_vector = 4,
+  };
+  // Accessors
+  llvm::Value *get_handle() const { return Instr->getOperand(1); }
+  void set_handle(llvm::Value *val) { Instr->setOperand(1, val); }
+  llvm::Value *get_offset() const { return Instr->getOperand(2); }
+  void set_offset(llvm::Value *val) { Instr->setOperand(2, val); }
+  llvm::Value *get_align() const { return Instr->getOperand(3); }
+  void set_align(llvm::Value *val) { Instr->setOperand(3, val); }
+  llvm::Value *get_vector() const { return Instr->getOperand(4); }
+  void set_vector(llvm::Value *val) { Instr->setOperand(4, val); }
+};
+
+/// This instruction triggers a breakpoint if debugging is enabled
 struct DxilInst_DebugBreak {
   llvm::Instruction *Instr;
   // Construction and identification
@@ -11157,14 +11011,34 @@ struct DxilInst_DebugBreak {
   bool requiresUniformInputs() const { return false; }
 };
 
-/// This instruction returns true if a debugger is attached
-struct DxilInst_IsDebuggerPresent {
+/// This instruction returns true if debugging is enabled
+struct DxilInst_IsDebuggingEnabled {
   llvm::Instruction *Instr;
   // Construction and identification
-  DxilInst_IsDebuggerPresent(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  DxilInst_IsDebuggingEnabled(llvm::Instruction *pInstr) : Instr(pInstr) {}
   operator bool() const {
     return hlsl::OP::IsDxilOpFuncCallInst(Instr,
-                                          hlsl::OP::OpCode::IsDebuggerPresent);
+                                          hlsl::OP::OpCode::IsDebuggingEnabled);
+  }
+  // Validation support
+  bool isAllowed() const { return true; }
+  bool isArgumentListValid() const {
+    if (1 != llvm::dyn_cast<llvm::CallInst>(Instr)->getNumArgOperands())
+      return false;
+    return true;
+  }
+  // Metadata
+  bool requiresUniformInputs() const { return false; }
+};
+
+/// This instruction nop does nothing
+struct DxilInst_ExperimentalNop {
+  llvm::Instruction *Instr;
+  // Construction and identification
+  DxilInst_ExperimentalNop(llvm::Instruction *pInstr) : Instr(pInstr) {}
+  operator bool() const {
+    return hlsl::OP::IsDxilOpFuncCallInst(Instr,
+                                          hlsl::OP::OpCode::ExperimentalNop);
   }
   // Validation support
   bool isAllowed() const { return true; }

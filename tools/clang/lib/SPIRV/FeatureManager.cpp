@@ -99,7 +99,8 @@ FeatureManager::FeatureManager(DiagnosticsEngine &de,
   }
   targetEnv = *targetEnvOpt;
 
-  if (opts.allowedExtensions.empty()) {
+  hasExplicitExtensions = !opts.allowedExtensions.empty();
+  if (!hasExplicitExtensions) {
     // If no explicit extension control from command line, use the default mode:
     // allowing all extensions that are enabled by default.
     allowAllKnownExtensions();
@@ -228,6 +229,8 @@ Extension FeatureManager::getExtensionSymbol(llvm::StringRef name) {
       .Case("SPV_NV_shader_subgroup_partitioned",
             Extension::NV_shader_subgroup_partitioned)
       .Case("SPV_KHR_quad_control", Extension::KHR_quad_control)
+      .Case("SPV_EXT_descriptor_heap", Extension::EXT_descriptor_heap)
+      .Case("SPV_KHR_untyped_pointers", Extension::KHR_untyped_pointers)
       .Default(Extension::Unknown);
 }
 
@@ -303,6 +306,10 @@ const char *FeatureManager::getExtensionName(Extension symbol) {
     return "SPV_NV_shader_subgroup_partitioned";
   case Extension::KHR_quad_control:
     return "SPV_KHR_quad_control";
+  case Extension::EXT_descriptor_heap:
+    return "SPV_EXT_descriptor_heap";
+  case Extension::KHR_untyped_pointers:
+    return "SPV_KHR_untyped_pointers";
   default:
     break;
   }
@@ -373,6 +380,19 @@ bool FeatureManager::isExtensionEnabled(Extension ext) const {
       allowedExtensions.test(static_cast<unsigned>(ext)))
     allowed = true;
   return allowed;
+}
+
+Extension FeatureManager::getAccelerationStructureProvider() const {
+  for (Extension ext : {Extension::KHR_ray_query, Extension::KHR_ray_tracing,
+                        Extension::NV_ray_tracing})
+    if (isExtensionEnabled(ext))
+      return ext;
+  return Extension::Unknown;
+}
+
+bool FeatureManager::hasExplicitAccelerationStructureProvider() const {
+  return hasExplicitExtensions &&
+         getAccelerationStructureProvider() != Extension::Unknown;
 }
 
 bool FeatureManager::enabledByDefault(Extension ext) {

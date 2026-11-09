@@ -14,6 +14,7 @@
 #include "CGRecordLayout.h"
 #include "CodeGenFunction.h"
 #include "CodeGenModule.h"
+#include "dxc/DXIL/DxilConstants.h"
 #include "dxc/DXIL/DxilOperations.h"
 #include "dxc/DXIL/DxilTypeSystem.h"
 #include "dxc/DXIL/DxilUtil.h"
@@ -1665,13 +1666,8 @@ void CGMSHLSLRuntime::AddHLSLFunctionInfo(Function *F, const FunctionDecl *FD) {
           FD->getAttr<HLSLGroupSharedLimitAttr>()) {
     funcProps->groupSharedLimitBytes = Attr->getLimit();
   } else {
-    if (SM->IsMS()) { // Fallback to default limits
-      funcProps->groupSharedLimitBytes = DXIL::kMaxMSSMSize; // 28k For MS
-    } else if (SM->IsAS() || SM->IsCS()) {
-      funcProps->groupSharedLimitBytes = DXIL::kMaxTGSMSize; // 32k For AS/CS
-    } else {
-      funcProps->groupSharedLimitBytes = 0;
-    }
+    funcProps->groupSharedLimitBytes =
+        DxilFunctionProps::kGroupSharedLimitUnset; // not specified
   }
 
   // Hull shader.
@@ -2454,7 +2450,7 @@ void CGMSHLSLRuntime::AddHLSLFunctionInfo(Function *F, const FunctionDecl *FD) {
             parmDecl->getLocation(),
             Diags.getCustomDiagID(DiagnosticsEngine::Error,
                                   "MaxRecordsSharedWith must reference a valid "
-                                  "ouput parameter name."));
+                                  "output parameter name."));
       } else if (ix == (int)outputNo) {
         Diags.Report(
             parmDecl->getLocation(),
@@ -6626,7 +6622,7 @@ llvm::Type *CGMSHLSLRuntime::ConvertAttributedLinAlgMatrixType(
 
   llvm::SmallString<64> Buf;
   llvm::raw_svector_ostream OS(Buf);
-  OS << "dx.types.LinAlgMatrix";
+  OS << DXIL::kDxLinAlgMatrixTypePrefix;
   T->appendMangledAttributes(OS);
   StringRef TypeName = OS.str();
 

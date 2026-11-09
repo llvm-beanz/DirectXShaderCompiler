@@ -1,8 +1,8 @@
 ; REQUIRES: dxil-1-10
 ; RUN: %dxopt %s -hlsl-passes-resume -dxilgen -S | FileCheck %s
 
-; CHECK: call i32 @dx.op.getGroupWaveIndex(i32 -2147483647)
-; CHECK: call i32 @dx.op.getGroupWaveCount(i32 -2147483646)
+; CHECK: call i32 @dx.op.getGroupWaveIndex(i32 312)
+; CHECK: call i32 @dx.op.getGroupWaveCount(i32 313)
 
 ; Generated from:
 ; utils/hct/ExtractIRForPassTest.py -p dxilgen -o tools/clang/test/DXC/Passes/DxilGen/group-wave-index.ll tools/clang/test/HLSLFileCheckLit/hlsl/intrinsics/wave/group-wave-index.hlsl -- -T cs_6_10 -E main
@@ -20,8 +20,8 @@ target triple = "dxil-ms-dx"
 ; Function Attrs: nounwind
 define void @main(<3 x i32> %id) #0 {
 entry:
-  %0 = call i32 @"dx.hl.op.rn.i32 (i32)"(i32 396)
-  %1 = call i32 @"dx.hl.op.rn.i32 (i32)"(i32 395)
+  %0 = call i32 @"dx.hl.op.rn.i32 (i32)"(i32 392)
+  %1 = call i32 @"dx.hl.op.rn.i32 (i32)"(i32 391)
   %2 = load %"class.RWStructuredBuffer<unsigned int>", %"class.RWStructuredBuffer<unsigned int>"* @"\01?output0@@3V?$RWStructuredBuffer@I@@A"
   %3 = call %dx.types.Handle @"dx.hl.createhandle..%dx.types.Handle (i32, %\22class.RWStructuredBuffer<unsigned int>\22)"(i32 0, %"class.RWStructuredBuffer<unsigned int>" %2)
   %4 = call %dx.types.Handle @"dx.hl.annotatehandle..%dx.types.Handle (i32, %dx.types.Handle, %dx.types.ResourceProperties, %\22class.RWStructuredBuffer<unsigned int>\22)"(i32 14, %dx.types.Handle %3, %dx.types.ResourceProperties { i32 4108, i32 4 }, %"class.RWStructuredBuffer<unsigned int>" zeroinitializer)

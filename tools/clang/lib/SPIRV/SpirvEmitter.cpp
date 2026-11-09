@@ -67,6 +67,21 @@ bool isImplicitVarDeclInVkNamespace(const Decl *decl) {
   return false;
 }
 
+// Returns true if the given shader kind is a ray-tracing stage.
+bool shaderModelKindIsRayTracing(hlsl::ShaderModel::Kind kind) {
+  switch (kind) {
+  case hlsl::ShaderModel::Kind::RayGeneration:
+  case hlsl::ShaderModel::Kind::Intersection:
+  case hlsl::ShaderModel::Kind::AnyHit:
+  case hlsl::ShaderModel::Kind::ClosestHit:
+  case hlsl::ShaderModel::Kind::Miss:
+  case hlsl::ShaderModel::Kind::Callable:
+    return true;
+  default:
+    return false;
+  }
+}
+
 // Returns true if the given decl has the given semantic.
 bool hasSemantic(const DeclaratorDecl *decl,
                  hlsl::DXIL::SemanticKind semanticKind) {
@@ -696,7 +711,7 @@ SpirvEmitter::SpirvEmitter(CompilerInstance &ci)
   }
 }
 
-std::vector<SpirvVariable *>
+std::vector<SpirvVariableLike *>
 SpirvEmitter::getInterfacesForEntryPoint(SpirvFunction *entryPoint) {
   auto stageVars = declIdMapper.collectStageVars(entryPoint);
   if (!featureManager.isTargetEnvVulkan1p1Spirv1p4OrAbove())
@@ -708,20 +723,28 @@ SpirvEmitter::getInterfacesForEntryPoint(SpirvFunction *entryPoint) {
   // declIdMapper keeps the mapping between variables with Input or Output
   // storage class and their storage class, we have to rely on
   // declIdMapper.collectStageVars() to collect them.
-  llvm::SetVector<SpirvVariable *> interfaces(stageVars.begin(),
-                                              stageVars.end());
+  llvm::SetVector<SpirvVariableLike *> interfaces(stageVars.begin(),
+                                                  stageVars.end());
+
   for (auto *moduleVar : spvBuilder.getModule()->getVariables()) {
-    if (moduleVar->getStorageClass() != spv::StorageClass::Input &&
-        moduleVar->getStorageClass() != spv::StorageClass::Output) {
-      if (auto *varEntry =
-              declIdMapper.getRayTracingStageVarEntryFunction(moduleVar)) {
-        if (varEntry != entryPoint)
-          continue;
-      }
+    if (moduleVar->getStorageClass() == spv::StorageClass::Input ||
+        moduleVar->getStorageClass() == spv::StorageClass::Output)
+      continue;
+
+    auto *untypedVar = dyn_cast<SpirvUntypedVariableKHR>(moduleVar);
+    if (untypedVar) {
       interfaces.insert(moduleVar);
+      continue;
     }
+
+    if (auto *varEntry = declIdMapper.getRayTracingStageVarEntryFunction(
+            cast<SpirvVariable>(moduleVar))) {
+      if (varEntry != entryPoint)
+        continue;
+    }
+    interfaces.insert(moduleVar);
   }
-  std::vector<SpirvVariable *> interfacesInVector;
+  std::vector<SpirvVariableLike *> interfacesInVector;
   interfacesInVector.reserve(interfaces.size());
   for (auto *interface : interfaces) {
     interfacesInVector.push_back(interface);
@@ -793,6 +816,40 @@ void SpirvEmitter::HandleTranslationUnit(ASTContext &context) {
 
     if (context.getDiagnostics().hasErrorOccurred())
       return;
+  }
+
+  // Decide whether the resource-heap stride covers acceleration structure
+  // descriptors. The stride is a heap-layout contract shared by every resource
+  // runtime array, so it is decided here from the stage and the extension list,
+  // not from what the shader loads. SpirvBuilder builds it lazily and then
+  // fixes it, so this must run before any function is translated.
+  //
+  // The stride covers acceleration structures if any of these holds:
+  //   - An entry point is a ray-tracing stage.
+  //   - The user listed an extension that provides the acceleration structure
+  //     type (SPV_KHR_ray_query, SPV_KHR_ray_tracing or SPV_NV_ray_tracing)
+  //     with -fspv-extension. Without that option the feature manager reports
+  //     the KHR extensions as enabled for every shader, which says nothing
+  //     about this shader, so the default mode is not a trigger.
+  //
+  // The capability that makes the acceleration structure type valid is
+  // declared from the type itself, using the same provider (see
+  // CapabilityVisitor), so it is always consistent with this decision.
+  if (spirvOptions.useDescriptorHeap) {
+    bool needsAccelStruct = false;
+
+    for (const FunctionInfo *fi : workQueue)
+      if (shaderModelKindIsRayTracing(fi->shaderModelKind)) {
+        needsAccelStruct = true;
+        break;
+      }
+
+    if (!needsAccelStruct)
+      needsAccelStruct =
+          featureManager.hasExplicitAccelerationStructureProvider();
+
+    if (needsAccelStruct)
+      spvBuilder.registerResourceHeapAccelStruct();
   }
 
   // Translate all functions reachable from the entry function.
@@ -1043,7 +1100,7 @@ void SpirvEmitter::HandleTranslationUnit(ASTContext &context) {
 
 void SpirvEmitter::doDecl(const Decl *decl) {
   if (isa<EmptyDecl>(decl) || isa<TypeAliasTemplateDecl>(decl) ||
-      isa<VarTemplateDecl>(decl))
+      isa<VarTemplateDecl>(decl) || isa<StaticAssertDecl>(decl))
     return;
 
   // Implicit decls are lazily created when needed.
@@ -1219,6 +1276,12 @@ SpirvInstruction *SpirvEmitter::doExpr(const Expr *expr,
     auto *decl = declRefExpr->getDecl();
     if (isImplicitVarDeclInVkNamespace(declRefExpr->getDecl())) {
       result = doExpr(cast<VarDecl>(decl)->getInit());
+    } else if (const auto *varDecl = dyn_cast<VarDecl>(decl)) {
+      if (SpirvInstruction *alias =
+              emitDescriptorHeapBufferPointer(varDecl, expr->getLocStart()))
+        result = alias;
+      else
+        result = declIdMapper.getDeclEvalInfo(decl, expr->getLocStart(), range);
     } else {
       result = declIdMapper.getDeclEvalInfo(decl, expr->getLocStart(), range);
     }
@@ -1696,8 +1759,8 @@ void SpirvEmitter::doFunctionDecl(const FunctionDecl *decl) {
   for (uint32_t i = 0; i < decl->getNumParams(); ++i) {
     const ParmVarDecl *paramDecl = decl->getParamDecl(i);
     QualType paramType = paramDecl->getType();
-    auto *param =
-        declIdMapper.createFnParam(paramDecl, i + 1 + isNonStaticMemberFn);
+    auto *param = declIdMapper.createFnParam(
+        paramDecl, i + 1 + isNonStaticMemberFn, !isEntry);
     if (isEntry) {
       handleNodePayloadArrayType(paramDecl, param);
     }
@@ -1916,16 +1979,8 @@ bool SpirvEmitter::validateVKAttributes(const NamedDecl *decl) {
 
 void SpirvEmitter::registerCapabilitiesAndExtensionsForVarDecl(
     const VarDecl *varDecl) {
-  // First record any extensions that are part of the actual variable
-  // declaration.
-  for (auto *attribute : varDecl->specific_attrs<VKExtensionExtAttr>()) {
-    clang::StringRef extensionName = attribute->getName();
-    spvBuilder.requireExtension(extensionName, varDecl->getLocation());
-  }
-  for (auto *attribute : varDecl->specific_attrs<VKCapabilityExtAttr>()) {
-    spv::Capability cap = spv::Capability(attribute->getCapability());
-    spvBuilder.requireCapability(cap, varDecl->getLocation());
-  }
+  // First record any extensions/capabilities declared on the variable itself.
+  declIdMapper.registerCapabilitiesAndExtensionsForDecl(varDecl);
 
   // Now check for any capabilities or extensions that are part of the type.
   const TypedefType *type = dyn_cast<TypedefType>(varDecl->getType());
@@ -1937,17 +1992,10 @@ void SpirvEmitter::registerCapabilitiesAndExtensionsForVarDecl(
 
 void SpirvEmitter::doHLSLBufferDecl(const HLSLBufferDecl *bufferDecl) {
   // This is a cbuffer/tbuffer decl.
-  // Check and emit warnings for member intializers which are not
-  // supported in Vulkan
   for (const auto *member : bufferDecl->decls()) {
     if (const auto *varMember = dyn_cast<VarDecl>(member)) {
-      if (!spirvOptions.noWarnIgnoredFeatures) {
-        if (const auto *init = varMember->getInit())
-          emitWarning("%select{tbuffer|cbuffer}0 member initializer "
-                      "ignored since no Vulkan equivalent",
-                      init->getExprLoc())
-              << bufferDecl->isCBuffer() << init->getSourceRange();
-      }
+      if (varMember->getStorageClass() == StorageClass::SC_Static)
+        continue;
 
       // We cannot handle external initialization of column-major matrices now.
       if (isOrContainsNonFpColMajorMatrix(astContext, spirvOptions,
@@ -1969,6 +2017,12 @@ void SpirvEmitter::doHLSLBufferDecl(const HLSLBufferDecl *bufferDecl) {
         DeclResultIdMapper::ContextUsageKind::ShaderRecordBufferKHR);
   } else {
     declIdMapper.createCTBuffer(bufferDecl);
+  }
+
+  for (const auto *member : bufferDecl->decls()) {
+    const auto *varMember = dyn_cast<VarDecl>(member);
+    if (varMember && varMember->getStorageClass() == StorageClass::SC_Static)
+      doVarDecl(varMember);
   }
 }
 
@@ -2010,6 +2064,49 @@ void SpirvEmitter::doRecordDecl(const RecordDecl *recordDecl) {
 void SpirvEmitter::doEnumDecl(const EnumDecl *decl) {
   for (auto it = decl->enumerator_begin(); it != decl->enumerator_end(); ++it)
     declIdMapper.createEnumConstant(*it);
+}
+
+bool SpirvEmitter::tryToCreateDescriptorHeapAlias(const VarDecl *decl,
+                                                  const Expr *init) {
+  if (!spirvOptions.useDescriptorHeap || !init ||
+      !isHeapSourcedValue(init->IgnoreParenCasts()))
+    return false;
+
+  if (isConstantTextureBuffer(decl->getType()) ||
+      isAKindOfStructuredOrByteBuffer(decl->getType())) {
+    // doExpr populates descriptorHeapBufferAccesses for the direct-subscript
+    // path; the VarDecl fallback in tryToAssignDescriptorHeapBufferAlias
+    // bypasses that map, so skip the call to avoid emitting dead instructions.
+    if (isDescriptorHeap(init->IgnoreParenCasts()))
+      (void)doExpr(init->IgnoreParenCasts());
+    return tryToAssignDescriptorHeapBufferAlias(decl, init);
+  }
+
+  if (isRaytracingAccelerationStructure(decl->getType())) {
+    if (SpirvInstruction *initVal = loadIfGLValue(init)) {
+      // The variable becomes a name for the loaded handle: acceleration
+      // structure handles are not stored in function variables. Record the
+      // heap state so that any later assignment to it is diagnosed.
+      declIdMapper.registerFnVarAlias(decl, initVal);
+      descriptorHeapVarState[decl] = DescriptorHeapVarState::Heap;
+    } else {
+      // The initializer could not be lowered and has been diagnosed (here or
+      // while evaluating it). Register a placeholder so that later uses of the
+      // variable do not hit the "unregistered decl" fatal error, which would
+      // bury the real diagnostic. Mixed keeps later assignments to it from
+      // being diagnosed again. The error fails the compilation, so the
+      // placeholder is never emitted.
+      emitError("cannot create descriptor heap acceleration structure alias "
+                "from initializer",
+                init->getExprLoc());
+      declIdMapper.registerFnVarAlias(decl,
+                                      spvBuilder.getUndef(decl->getType()));
+      descriptorHeapVarState[decl] = DescriptorHeapVarState::Mixed;
+    }
+    return true;
+  }
+
+  return false;
 }
 
 void SpirvEmitter::doVarDecl(const VarDecl *decl) {
@@ -2165,9 +2262,11 @@ void SpirvEmitter::doVarDecl(const VarDecl *decl) {
   // ConstantBuffers and TextureBuffers are not HLSLBufferDecls.
   if (const auto *bufferDecl =
           dyn_cast<HLSLBufferDecl>(decl->getDeclContext())) {
-    // This is a VarDecl of cbuffer/tbuffer type.
-    doHLSLBufferDecl(bufferDecl);
-    return;
+    if (decl->getStorageClass() != StorageClass::SC_Static) {
+      // This is a VarDecl of cbuffer/tbuffer type.
+      doHLSLBufferDecl(bufferDecl);
+      return;
+    }
   }
 
   if (decl->getAttr<VKInputAttachmentIndexAttr>()) {
@@ -2188,10 +2287,6 @@ void SpirvEmitter::doVarDecl(const VarDecl *decl) {
   // variables) belongs to the Function storage class.
   if (isExternalVar(decl)) {
     var = declIdMapper.createExternVar(decl);
-    if (decl->hasInit()) {
-      emitWarning("Initializer of external global will be ignored",
-                  decl->getLocation());
-    }
   } else {
     // We already know the variable is not externally visible here. If it does
     // not have local storage, it should be file scope variable.
@@ -2201,8 +2296,11 @@ void SpirvEmitter::doVarDecl(const VarDecl *decl) {
           declIdMapper.tryToCreateConstantVar(decl))
         return;
       var = declIdMapper.createFileVar(decl, llvm::None);
-    } else
+    } else {
+      if (tryToCreateDescriptorHeapAlias(decl, decl->getInit()))
+        return;
       var = declIdMapper.createFnVar(decl, llvm::None);
+    }
 
     // Emit OpStore to initialize the variable
     // TODO: revert back to use OpVariable initializer
@@ -2225,6 +2323,8 @@ void SpirvEmitter::doVarDecl(const VarDecl *decl) {
         spvBuilder.createStore(var, constInit, loc, range);
       } else {
         storeValue(var, loadIfGLValue(init), decl->getType(), loc, range);
+        diagnoseDescriptorHeapAliasMixing(decl, init, loc);
+        tryToAssignDescriptorHeapImageAlias(decl, init);
       }
 
       // Update counter variable associated with local variables
@@ -2949,22 +3049,57 @@ void SpirvEmitter::doReturnStmt(const ReturnStmt *stmt) {
   if (!returnsVoid) {
     assert(retVal);
     const Expr *srcExpr = retVal->IgnoreParenCasts();
-    if (isDescriptorHeap(srcExpr)) {
-      const Expr *base = nullptr;
-      getDescriptorHeapOperands(srcExpr, &base, /* index= */ nullptr);
-      const Expr *parentExpr = cast<CastExpr>(parentMap->getParent(srcExpr));
-      QualType resourceType = parentExpr->getType();
-      const auto *declRefExpr = dyn_cast<DeclRefExpr>(base->IgnoreCasts());
-      auto *decl = cast<VarDecl>(declRefExpr->getDecl());
-      declIdMapper.createResourceHeap(decl, resourceType);
+    if (spirvOptions.useDescriptorHeap && isHeapSourcedValue(srcExpr)) {
+      if (isDescriptorHeap(srcExpr)) {
+        // Buffer-like types cannot be returned: the OpBufferPointerEXT
+        // representation requires VariablePointersStorageBuffer which is
+        // not supported across function boundaries.
+        if (isAKindOfStructuredOrByteBuffer(retVal->getType()) ||
+            isConstantTextureBuffer(retVal->getType())) {
+          emitError("heap buffer cannot be returned from a function; "
+                    "access the buffer element directly at the return site",
+                    retVal->getLocStart());
+          spvBuilder.createReturnValue(
+              spvBuilder.getUndef(curFunction->getReturnType()),
+              stmt->getReturnLoc());
+          return;
+        }
+        // Direct heap subscript returning an image resource: register the heap
+        // variable so the declaration mapper can resolve it for the return
+        // instruction.
+        const Expr *base = nullptr;
+        getDescriptorHeapOperands(srcExpr, &base, /* index= */ nullptr);
+        const Expr *parentExpr = cast<CastExpr>(parentMap->getParent(srcExpr));
+        QualType resourceType = parentExpr->getType();
+        const auto *declRefExpr = dyn_cast<DeclRefExpr>(base->IgnoreCasts());
+        declIdMapper.createResourceHeap(cast<VarDecl>(declRefExpr->getDecl()),
+                                        resourceType);
+      }
+      // Buffer alias: loading the whole runtime-array struct produces invalid
+      // SPIR-V. emitError does not halt codegen; terminate the block with an
+      // undef return to prevent loadIfGLValue emitting an unterminated block.
+      // TODO: implement cross-function alias propagation for buffer aliases
+      //       using VariablePointersStorageBuffer (tracked as follow-up).
+      else if (const auto *var =
+                   dyn_cast_or_null<VarDecl>(getReferencedDef(srcExpr))) {
+        if (descriptorHeapBufferAliasVars.count(var)) {
+          emitError("heap buffer alias cannot be returned from a function; "
+                    "access the buffer element directly at the return site",
+                    retVal->getLocStart());
+          spvBuilder.createReturnValue(
+              spvBuilder.getUndef(curFunction->getReturnType()),
+              stmt->getReturnLoc());
+          return;
+        }
+      }
     }
-
-    // Update counter variable associated with function returns
-    tryToAssignCounterVar(curFunction, retVal);
 
     auto *retInfo = loadIfGLValue(retVal);
     if (!retInfo)
       return;
+
+    // Update counter variable associated with function returns
+    tryToAssignCounterVar(curFunction, retVal);
 
     auto retType = retVal->getType();
     if (retInfo->getLayoutRule() != SpirvLayoutRule::Void &&
@@ -3115,6 +3250,98 @@ SpirvEmitter::doArraySubscriptExpr(const ArraySubscriptExpr *expr,
   return loadVal;
 }
 
+llvm::Optional<SpirvInstruction *>
+SpirvEmitter::tryToAssignToDescriptorHeapBuffer(
+    const BinaryOperator *assignExpr) {
+  if (!spirvOptions.useDescriptorHeap)
+    return llvm::None;
+
+  const QualType lhsType = assignExpr->getLHS()->getType();
+  if (!isConstantTextureBuffer(lhsType) &&
+      !isAKindOfStructuredOrByteBuffer(lhsType))
+    return llvm::None;
+
+  const Expr *rhsValue = assignExpr->getRHS()->IgnoreParenCasts();
+  if (!isHeapSourcedValue(rhsValue))
+    return llvm::None;
+
+  // doExpr populates descriptorHeapBufferAccesses for the direct-subscript
+  // path; the VarDecl fallback bypasses that map, so skip the call to avoid
+  // emitting dead instructions when the source is an alias variable.
+  if (isDescriptorHeap(rhsValue))
+    (void)doExpr(rhsValue);
+  if (!tryToAssignDescriptorHeapBufferAlias(assignExpr->getLHS(),
+                                            assignExpr->getRHS()))
+    return llvm::None;
+
+  const auto *decl =
+      dyn_cast_or_null<VarDecl>(getReferencedDef(assignExpr->getLHS()));
+  if (!decl)
+    return static_cast<SpirvInstruction *>(nullptr);
+  return emitDescriptorHeapBufferPointer(decl, assignExpr->getExprLoc());
+}
+
+llvm::Optional<SpirvInstruction *>
+SpirvEmitter::tryToAssignToDescriptorHeapAlias(
+    const BinaryOperator *assignExpr) {
+  if (!spirvOptions.useDescriptorHeap)
+    return llvm::None;
+
+  const auto *dstVar =
+      dyn_cast_or_null<VarDecl>(getReferencedDef(assignExpr->getLHS()));
+  if (!diagnoseDescriptorHeapAliasMixing(dstVar, assignExpr->getRHS(),
+                                         assignExpr->getExprLoc()))
+    return tryToAssignToDescriptorHeapBuffer(assignExpr);
+
+  // The assignment was rejected. Buffer aliases (tracked only by an index
+  // variable) and acceleration structure aliases (a name for a loaded handle)
+  // have no variable for the normal assignment path to store into, so it would
+  // dereference null; consume the assignment instead. Image aliases do have a
+  // function variable, so they can fall through to the plain handle store.
+  if (descriptorHeapBufferAliasVars.count(dstVar) ||
+      declIdMapper.hasFnVarAlias(dstVar))
+    return static_cast<SpirvInstruction *>(nullptr);
+  return llvm::None;
+}
+
+/// \brief All descriptor-heap handling for a BO_Assign expression.
+/// Evaluates the RHS itself and returns it via *rhs. Returns true if
+/// *result is the assignment's final value, to be returned as-is; false
+/// if the caller should run normal assignment codegen with *rhs.
+bool SpirvEmitter::tryHandleDescriptorHeapAssignment(const BinaryOperator *expr,
+                                                     SpirvInstruction **result,
+                                                     SpirvInstruction **rhs) {
+  *rhs = nullptr;
+  if (!spirvOptions.useDescriptorHeap)
+    return false;
+
+  // Chained RHS (a = b = ResourceDescriptorHeap[0];) hides the heap source
+  // from the alias tracking below, leaving lhs untracked and regressing to
+  // invalid SPIR-V with no diagnostic: VUID-StandaloneSpirv-OpTypeImage-06924
+  // for an image atomic, or an invalid OpLoad of the whole buffer for a
+  // buffer alias.
+  if (diagnoseChainedDescriptorHeapAssignment(expr)) {
+    *result = spvBuilder.getUndef(expr->getType());
+    return true;
+  }
+
+  if (llvm::Optional<SpirvInstruction *> aliasResult =
+          tryToAssignToDescriptorHeapAlias(expr)) {
+    // A consumed assignment has no value of its own, but it can still be used
+    // as one, e.g. `(b = bound).Load(0)`; a null here would crash the code
+    // that consumes it.
+    *result = aliasResult.getValue() ? aliasResult.getValue()
+                                     : spvBuilder.getUndef(expr->getType());
+    return true;
+  }
+
+  *rhs = loadIfGLValue(expr->getRHS());
+  // descriptorHeapImageAccesses (Expr*-keyed) is populated as a side effect
+  // of the loadIfGLValue call just above; this lookup depends on that.
+  tryToAssignDescriptorHeapImageAlias(expr->getLHS(), expr->getRHS());
+  return false;
+}
+
 SpirvInstruction *SpirvEmitter::doBinaryOperator(const BinaryOperator *expr) {
   const auto opcode = expr->getOpcode();
 
@@ -3124,7 +3351,13 @@ SpirvInstruction *SpirvEmitter::doBinaryOperator(const BinaryOperator *expr) {
     // Update counter variable associated with lhs of assignments
     tryToAssignCounterVar(expr->getLHS(), expr->getRHS());
 
-    return processAssignment(expr->getLHS(), loadIfGLValue(expr->getRHS()),
+    SpirvInstruction *heapResult = nullptr;
+    SpirvInstruction *rhs = nullptr;
+    if (tryHandleDescriptorHeapAssignment(expr, &heapResult, &rhs))
+      return heapResult;
+    if (!rhs)
+      rhs = loadIfGLValue(expr->getRHS());
+    return processAssignment(expr->getLHS(), rhs,
                              /*isCompoundAssignment=*/false, nullptr,
                              expr->getSourceRange());
   }
@@ -3335,6 +3568,63 @@ SpirvInstruction *SpirvEmitter::processCall(const CallExpr *callExpr) {
           "Resource/sampler heaps are not allowed as function parameters.",
           param->getLocStart());
       return nullptr;
+    }
+
+    // A heap image's slot lives in the caller's alias state, invisible to
+    // the callee's parameter; nothing needs to happen here for it.
+    // isDescriptorHeapImageBoundaryLoss (via paramReceivesHeapSourcedArg)
+    // diagnoses this later, on demand, only if an atomic on the parameter
+    // actually needs the slot. Heap buffer aliases are rejected below
+    // instead: every access through one needs the buffer pointer, so
+    // there's no atomic-only case to defer.
+
+    // Any heap-sourced buffer argument (a direct heap subscript, or a
+    // reference to a variable recorded in descriptorHeapBufferAliasVars)
+    // has no VarDecl in astDecls to load a pointer from, and passing the
+    // OpBufferPointerEXT pointer itself would need
+    // VariablePointersStorageBuffer + callee parameter type changes.
+    // Reject before doExpr lowers it into an invalid function argument.
+    // TODO: implement full buffer-alias function-call support
+    //       (VariablePointersStorageBuffer + matching createFnParam type).
+    if (spirvOptions.useDescriptorHeap &&
+        (isAKindOfStructuredOrByteBuffer(paramType) ||
+         isConstantTextureBuffer(paramType)) &&
+        isHeapSourcedValue(arg->IgnoreParenCasts())) {
+      emitError("heap buffer alias cannot be passed to a user function; "
+                "access the buffer element directly at the call site",
+                arg->getLocStart());
+
+      // Return a typed undef so downstream consumers remain valid
+      QualType retTy = callExpr->getCallReturnType(astContext);
+      if (retTy->isVoidType())
+        return nullptr;
+      return spvBuilder.getUndef(retTy);
+    }
+
+    // A heap-initialized acceleration structure is a compile-time alias for
+    // the loaded handle, with no variable to write to. Resource out/inout
+    // arguments are never copied back, so a callee's assignment would be lost.
+    if (spirvOptions.useDescriptorHeap &&
+        (param->hasAttr<HLSLOutAttr>() || param->hasAttr<HLSLInOutAttr>()) &&
+        isRaytracingAccelerationStructure(paramType.getNonReferenceType())) {
+      const auto *argRef = dyn_cast<DeclRefExpr>(arg->IgnoreParens());
+      const auto *argVar =
+          argRef ? dyn_cast<VarDecl>(argRef->getDecl()) : nullptr;
+      const auto stateIt = argVar ? descriptorHeapVarState.find(argVar)
+                                  : descriptorHeapVarState.end();
+      if (stateIt != descriptorHeapVarState.end() &&
+          stateIt->second == DescriptorHeapVarState::Heap) {
+        emitError("passing a RaytracingAccelerationStructure initialized from "
+                  "ResourceDescriptorHeap to an out/inout parameter is not "
+                  "supported with SPV_EXT_descriptor_heap",
+                  arg->getLocStart());
+
+        // Return a typed undef so downstream consumers remain valid
+        QualType retTy = callExpr->getCallReturnType(astContext);
+        if (retTy->isVoidType())
+          return nullptr;
+        return spvBuilder.getUndef(retTy);
+      }
     }
 
     // Get the evaluation info if this argument is referencing some variable
@@ -3943,8 +4233,17 @@ SpirvEmitter::processFlatConversion(const QualType type,
       initInstr->setAstResultType(astContext.UnsignedLongLongTy);
   }
 
-  // Decompose `initInstr`.
-  std::vector<SpirvInstruction *> flatValues = decomposeToScalars(initInstr);
+  QualType sourceType = initInstr->getAstResultType();
+  if (hlsl::IsHLSLResourceType(sourceType))
+    sourceType = hlsl::GetHLSLResourceResultType(sourceType);
+
+  // A same-type conversion emits one scalar per SPIR-V field, but a cast that
+  // changes the shape, keeps one scalar (potentially with merged bitfields) per
+  // AST field. includeMergedBitfields determines which indexing is used.
+  const bool includeMergedBitfields =
+      !astContext.hasSameUnqualifiedType(type, sourceType);
+  std::vector<SpirvInstruction *> flatValues =
+      decomposeToScalars(initInstr, includeMergedBitfields);
 
   if (flatValues.size() == 1) {
     return splatScalarToGenerate(type, flatValues[0], SpirvLayoutRule::Void);
@@ -4283,9 +4582,21 @@ SpirvInstruction *SpirvEmitter::processRWByteAddressBufferAtomicMethods(
 SpirvInstruction *
 SpirvEmitter::processGetSamplePosition(const CXXMemberCallExpr *expr) {
   const auto *object = expr->getImplicitObjectArgument()->IgnoreParens();
+  auto *objectInstr = loadIfGLValue(object);
+  if (isSampledTexture(object->getType())) {
+    LowerTypeVisitor lowerTypeVisitor(astContext, spvContext, spirvOptions,
+                                      spvBuilder);
+    const SpirvType *spvType =
+        lowerTypeVisitor.lowerType(object->getType(), SpirvLayoutRule::Void,
+                                   llvm::None, expr->getExprLoc());
+    const auto *sampledType = cast<SampledImageType>(spvType);
+    const SpirvType *imgType = sampledType->getImageType();
+    objectInstr = spvBuilder.createUnaryOp(spv::Op::OpImage, imgType,
+                                           objectInstr, expr->getExprLoc());
+  }
   auto *sampleCount = spvBuilder.createImageQuery(
       spv::Op::OpImageQuerySamples, astContext.UnsignedIntTy,
-      expr->getExprLoc(), loadIfGLValue(object));
+      expr->getExprLoc(), objectInstr);
   if (!spirvOptions.noWarnEmulatedFeatures)
     emitWarning("GetSamplePosition is emulated using many SPIR-V instructions "
                 "due to lack of direct SPIR-V equivalent, so it only supports "
@@ -4328,7 +4639,18 @@ SpirvEmitter::processBufferTextureGetDimensions(const CXXMemberCallExpr *expr) {
   const Expr *mipLevel = nullptr, *numLevels = nullptr, *numSamples = nullptr;
 
   assert(isTexture(type) || isRWTexture(type) || isBuffer(type) ||
-         isRWBuffer(type));
+         isRWBuffer(type) || isSampledTexture(type));
+  if (isSampledTexture(type)) {
+    LowerTypeVisitor lowerTypeVisitor(astContext, spvContext, spirvOptions,
+                                      spvBuilder);
+    const SpirvType *spvType = lowerTypeVisitor.lowerType(
+        type, SpirvLayoutRule::Void, llvm::None, expr->getExprLoc());
+    // Get image type based on type, assuming type is a sampledimage type
+    const auto *sampledType = cast<SampledImageType>(spvType);
+    const SpirvType *imgType = sampledType->getImageType();
+    objectInstr = spvBuilder.createUnaryOp(spv::Op::OpImage, imgType,
+                                           objectInstr, expr->getExprLoc());
+  }
 
   // For Texture1D, arguments are either:
   // a) width
@@ -4362,6 +4684,9 @@ SpirvEmitter::processBufferTextureGetDimensions(const CXXMemberCallExpr *expr) {
   // a) width, height, elements
   // b) MipLevel, width, height, elements, NumLevels
 
+  // SampledTexture types follow the same rules above, as
+  // this method doesn't require a Sampler argument.
+
   // Note: SPIR-V Spec requires return type of OpImageQuerySize(Lod) to be a
   // scalar/vector of integers. SPIR-V Spec also requires return type of
   // OpImageQueryLevels and OpImageQuerySamples to be scalar integers.
@@ -4379,6 +4704,13 @@ SpirvEmitter::processBufferTextureGetDimensions(const CXXMemberCallExpr *expr) {
 
   if ((typeName == "Texture1D" && numArgs > 1) ||
       (typeName == "Texture2D" && numArgs > 2) ||
+      (typeName == "SampledTexture1D" && numArgs > 1) ||
+      (typeName == "SampledTexture1DArray" && numArgs > 2) ||
+      (typeName == "SampledTexture2D" && numArgs > 2) ||
+      (typeName == "SampledTexture2DArray" && numArgs > 3) ||
+      (typeName == "SampledTextureCUBE" && numArgs > 2) ||
+      (typeName == "SampledTextureCUBEArray" && numArgs > 3) ||
+      (typeName == "SampledTexture3D" && numArgs > 3) ||
       (typeName == "TextureCube" && numArgs > 2) ||
       (typeName == "Texture3D" && numArgs > 3) ||
       (typeName == "Texture1DArray" && numArgs > 2) ||
@@ -4387,7 +4719,8 @@ SpirvEmitter::processBufferTextureGetDimensions(const CXXMemberCallExpr *expr) {
     mipLevel = expr->getArg(0);
     numLevels = expr->getArg(numArgs - 1);
   }
-  if (isTextureMS(type)) {
+
+  if (isSampledTextureMS(type) || isTextureMS(type)) {
     numSamples = expr->getArg(numArgs - 1);
   }
 
@@ -4417,7 +4750,7 @@ SpirvEmitter::processBufferTextureGetDimensions(const CXXMemberCallExpr *expr) {
   // Only Texture types use ImageQuerySizeLod.
   // TextureMS, RWTexture, Buffers, RWBuffers use ImageQuerySize.
   SpirvInstruction *lod = nullptr;
-  if (isTexture(type) && !numSamples) {
+  if ((isTexture(type) || isSampledTexture(type)) && !numSamples) {
     if (mipLevel) {
       // For Texture types when mipLevel argument is present.
       lod = doExpr(mipLevel, range);
@@ -4474,14 +4807,27 @@ SpirvEmitter::processTextureLevelOfDetail(const CXXMemberCallExpr *expr,
   // TextureCube(Array).CalculateLevelOfDetail(SamplerState S, float3 xyz);
   // Texture3D.CalculateLevelOfDetail(SamplerState S, float3 xyz);
   // Return type is always a single float (LOD).
-  assert(expr->getNumArgs() == 2u);
-  const auto *object = expr->getImplicitObjectArgument();
-  auto *objectInfo = loadIfGLValue(object);
-  auto *samplerState = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
+  //
+  // Their SampledTexture variants have the same signature without the
+  // sampler_state parameter.
+  const auto *imageExpr = expr->getImplicitObjectArgument();
+  const QualType imageType = imageExpr->getType();
+  // numarg is 1 if isSampledTexture(imageType). otherwise 2.
+  assert(expr->getNumArgs() == (isSampledTexture(imageType) ? 1u : 2u));
 
-  auto *sampledImage = spvBuilder.createSampledImage(
-      object->getType(), objectInfo, samplerState, expr->getExprLoc());
+  auto *objectInfo = loadIfGLValue(imageExpr);
+
+  SpirvInstruction *samplerState, *coordinate, *sampledImage;
+  if (isSampledTexture(imageType)) {
+    samplerState = nullptr;
+    coordinate = doExpr(expr->getArg(0));
+    sampledImage = objectInfo;
+  } else {
+    samplerState = doExpr(expr->getArg(0));
+    coordinate = doExpr(expr->getArg(1));
+    sampledImage = spvBuilder.createSampledImage(
+        imageExpr->getType(), objectInfo, samplerState, expr->getExprLoc());
+  }
 
   // The result type of OpImageQueryLod must be a float2.
   const QualType queryResultType =
@@ -4523,12 +4869,16 @@ SpirvInstruction *SpirvEmitter::processTextureGatherRGBACmpRGBA(
   // * SamplerState s, float2 location, float compare_value, out uint status
   //
   // Return type is always a 4-component vector.
+  //
+  // SampledTexture variants have the same signatures without the SamplerState
+  // parameter.
   const FunctionDecl *callee = expr->getDirectCallee();
   const auto numArgs = expr->getNumArgs();
   const auto *imageExpr = expr->getImplicitObjectArgument();
   const auto loc = expr->getCallee()->getExprLoc();
   const QualType imageType = imageExpr->getType();
   const QualType retType = callee->getReturnType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
 
   // If the last arg is an unsigned integer, it must be the status.
   const bool hasStatusArg =
@@ -4536,14 +4886,26 @@ SpirvInstruction *SpirvEmitter::processTextureGatherRGBACmpRGBA(
 
   // Subtract 1 for status arg (if it exists), subtract 1 for compare_value (if
   // it exists), and subtract 2 for SamplerState and location.
-  const auto numOffsetArgs = numArgs - hasStatusArg - isCmp - 2;
+  int offsetStartIndex = (isImageSampledTexture ? 1 : 2) + isCmp;
+  const auto numOffsetArgs = numArgs - hasStatusArg - offsetStartIndex;
   // No offset args for TextureCube, 1 or 4 offset args for the rest.
   assert(numOffsetArgs == 0 || numOffsetArgs == 1 || numOffsetArgs == 4);
 
+  int samplerIndex, coordIndex, compareValIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordIndex = 0;
+    compareValIndex = 1;
+  } else {
+    samplerIndex = 0;
+    coordIndex = 1;
+    compareValIndex = 2;
+  }
   auto *image = loadIfGLValue(imageExpr);
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  auto *compareVal = isCmp ? doExpr(expr->getArg(2)) : nullptr;
+  auto *sampler =
+      samplerIndex >= 0 ? doExpr(expr->getArg(samplerIndex)) : nullptr;
+  auto *coordinate = doExpr(expr->getArg(coordIndex));
+  auto *compareVal = isCmp ? doExpr(expr->getArg(compareValIndex)) : nullptr;
 
   // Handle offsets (if any).
   bool needsEmulation = false;
@@ -4551,16 +4913,16 @@ SpirvInstruction *SpirvEmitter::processTextureGatherRGBACmpRGBA(
                    *constOffsets = nullptr;
   if (numOffsetArgs == 1) {
     // The offset arg is not optional.
-    handleOffsetInMethodCall(expr, 2 + isCmp, &constOffset, &varOffset);
+    handleOffsetInMethodCall(expr, offsetStartIndex, &constOffset, &varOffset);
   } else if (numOffsetArgs == 4) {
-    auto *offset0 = constEvaluator.tryToEvaluateAsConst(expr->getArg(2 + isCmp),
-                                                        isSpecConstantMode);
-    auto *offset1 = constEvaluator.tryToEvaluateAsConst(expr->getArg(3 + isCmp),
-                                                        isSpecConstantMode);
-    auto *offset2 = constEvaluator.tryToEvaluateAsConst(expr->getArg(4 + isCmp),
-                                                        isSpecConstantMode);
-    auto *offset3 = constEvaluator.tryToEvaluateAsConst(expr->getArg(5 + isCmp),
-                                                        isSpecConstantMode);
+    auto *offset0 = constEvaluator.tryToEvaluateAsConst(
+        expr->getArg(offsetStartIndex), isSpecConstantMode);
+    auto *offset1 = constEvaluator.tryToEvaluateAsConst(
+        expr->getArg(offsetStartIndex + 1), isSpecConstantMode);
+    auto *offset2 = constEvaluator.tryToEvaluateAsConst(
+        expr->getArg(offsetStartIndex + 2), isSpecConstantMode);
+    auto *offset3 = constEvaluator.tryToEvaluateAsConst(
+        expr->getArg(offsetStartIndex + 3), isSpecConstantMode);
 
     // If any of the offsets is not constant, we then need to emulate the call
     // using 4 OpImageGather instructions. Otherwise, we can leverage the
@@ -4583,7 +4945,7 @@ SpirvInstruction *SpirvEmitter::processTextureGatherRGBACmpRGBA(
 
     SpirvInstruction *texels[4];
     for (uint32_t i = 0; i < 4; ++i) {
-      varOffset = doExpr(expr->getArg(2 + isCmp + i));
+      varOffset = doExpr(expr->getArg(offsetStartIndex + i));
       auto *gatherRet = spvBuilder.createImageGather(
           retType, imageType, image, sampler, coordinate,
           spvBuilder.getConstantInt(astContext.IntTy,
@@ -4628,25 +4990,44 @@ SpirvEmitter::processTextureGatherCmp(const CXXMemberCallExpr *expr) {
   // );
   //
   // Other Texture types do not have the GatherCmp method.
+  //
+  // SampledTexture variants have the same signatures without the SamplerState
+  // parameter.
 
   const FunctionDecl *callee = expr->getDirectCallee();
   const auto numArgs = expr->getNumArgs();
   const auto loc = expr->getExprLoc();
   const bool hasStatusArg =
       expr->getArg(numArgs - 1)->getType()->isUnsignedIntegerType();
-  const bool hasOffsetArg = (numArgs == 5) || (numArgs == 4 && !hasStatusArg);
-
   const auto *imageExpr = expr->getImplicitObjectArgument();
+
+  const QualType imageType = imageExpr->getType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
+
+  int samplerIndex, coordIndex, compareValIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordIndex = 0;
+    compareValIndex = 1;
+  } else {
+    samplerIndex = 0;
+    coordIndex = 1;
+    compareValIndex = 2;
+  }
+
   auto *image = loadIfGLValue(imageExpr);
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  auto *comparator = doExpr(expr->getArg(2));
+  auto *sampler =
+      samplerIndex >= 0 ? doExpr(expr->getArg(samplerIndex)) : nullptr;
+  auto *coordinate = doExpr(expr->getArg(coordIndex));
+  auto *comparator = doExpr(expr->getArg(compareValIndex));
+
+  const bool hasOffsetArg = numArgs - hasStatusArg - compareValIndex > 1;
   SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
   if (hasOffsetArg)
-    handleOffsetInMethodCall(expr, 3, &constOffset, &varOffset);
+    handleOffsetInMethodCall(expr, compareValIndex + 1, &constOffset,
+                             &varOffset);
 
   const auto retType = callee->getReturnType();
-  const auto imageType = imageExpr->getType();
   const auto status =
       hasStatusArg ? doExpr(expr->getArg(numArgs - 1)) : nullptr;
 
@@ -4665,9 +5046,11 @@ SpirvInstruction *SpirvEmitter::processBufferTextureLoad(
   // The result type of an OpImageFetch must be a vec4 of float or int.
   const auto type = object->getType();
   assert(isBuffer(type) || isRWBuffer(type) || isTexture(type) ||
-         isRWTexture(type) || isSubpassInput(type) || isSubpassInputMS(type));
+         isRWTexture(type) || isSubpassInput(type) || isSubpassInputMS(type) ||
+         isSampledTexture(type));
 
-  const bool doFetch = isBuffer(type) || isTexture(type);
+  const bool doFetch =
+      isBuffer(type) || isTexture(type) || isSampledTexture(type);
   const bool rasterizerOrdered = isRasterizerOrderedView(type);
 
   if (rasterizerOrdered) {
@@ -4678,7 +5061,7 @@ SpirvInstruction *SpirvEmitter::processBufferTextureLoad(
 
   // For Texture2DMS and Texture2DMSArray, Sample must be used rather than Lod.
   SpirvInstruction *sampleNumber = nullptr;
-  if (isTextureMS(type) || isSubpassInputMS(type)) {
+  if (isSampledTextureMS(type) || isTextureMS(type) || isSubpassInputMS(type)) {
     sampleNumber = lod;
     lod = nullptr;
   }
@@ -4731,6 +5114,18 @@ SpirvInstruction *SpirvEmitter::processBufferTextureLoad(
 
   // OpImageFetch and OpImageRead can only fetch a vector of 4 elements.
   const QualType texelType = astContext.getExtVectorType(elemType, 4u);
+
+  if (isSampledTexture(type)) {
+    LowerTypeVisitor lowerTypeVisitor(astContext, spvContext, spirvOptions,
+                                      spvBuilder);
+    const SpirvType *spvType = lowerTypeVisitor.lowerType(
+        type, SpirvLayoutRule::Void, llvm::None, loc);
+    // Get image type based on type, assuming type is a sampledimage type
+    const auto *sampledImageType = cast<SampledImageType>(spvType);
+    const SpirvType *imgType = sampledImageType->getImageType();
+    objectInfo =
+        spvBuilder.createUnaryOp(spv::Op::OpImage, imgType, objectInfo, loc);
+  }
   auto *texel = spvBuilder.createImageFetchOrRead(
       doFetch, texelType, type, objectInfo, location, lod, constOffset,
       /*constOffsets*/ nullptr, sampleNumber, residencyCode, loc, range);
@@ -4932,9 +5327,358 @@ SpirvEmitter::processStructuredBufferLoad(const CXXMemberCallExpr *expr) {
   auto *zero = spvBuilder.getConstantInt(astContext.IntTy, llvm::APInt(32, 0));
   auto *index = doExpr(expr->getArg(0));
 
-  return derefOrCreatePointerToValue(buffer->getType(), info, structType,
-                                     {zero, index}, buffer->getExprLoc(),
-                                     range);
+  SpirvInstruction *result =
+      derefOrCreatePointerToValue(buffer->getType(), info, structType,
+                                  {zero, index}, buffer->getExprLoc(), range);
+
+  // derefOrCreatePointerToValue returns an lvalue (AccessChain) when the base
+  // is an lvalue (SPIR-V pointer into the buffer element) not the value.
+  // StructuredBuffer::Load must return the element value, so load explicitly.
+  if (result && !result->isRValue())
+    result = spvBuilder.createLoad(expr->getType(), result,
+                                   buffer->getExprLoc(), range);
+
+  return result;
+}
+
+void SpirvEmitter::markDescriptorHeapCounterUnsupported(
+    const DeclaratorDecl *decl) {
+  if (const auto *var = dyn_cast_or_null<VarDecl>(decl)) {
+    auto it = descriptorHeapBufferAliasVars.find(var);
+    if (it != descriptorHeapBufferAliasVars.end())
+      it->second.counterUnsupported = true;
+  }
+}
+
+bool SpirvEmitter::isDescriptorHeapCounterUnsupported(const Expr *expr) const {
+  // Consults the counterUnsupported field of the buffer alias entry for the
+  // referenced variable.
+  if (const auto *var = dyn_cast_or_null<VarDecl>(getReferencedDef(expr))) {
+    auto it = descriptorHeapBufferAliasVars.find(var);
+    if (it != descriptorHeapBufferAliasVars.end())
+      return it->second.counterUnsupported;
+  }
+  return false;
+}
+
+SpirvInstruction *SpirvEmitter::emitDescriptorHeapAccessChain(
+    const SpirvType *arrayType, SpirvInstruction *heap, SpirvVariable *indexVar,
+    SourceLocation loc) {
+  const UntypedPointerKHRType *untypedUniformConstantType =
+      spvContext.getUntypedPointerKHRType(spv::StorageClass::UniformConstant);
+  SpirvInstruction *index =
+      spvBuilder.createLoad(astContext.UnsignedIntTy, indexVar, loc);
+  return spvBuilder.createUntypedAccessChainKHR(untypedUniformConstantType,
+                                                arrayType, heap, index, loc);
+}
+
+void SpirvEmitter::storeDescriptorHeapIndex(SpirvVariable *indexVar,
+                                            SpirvInstruction *index,
+                                            QualType indexType,
+                                            const Expr *srcExpr) {
+  if (!astContext.hasSameType(indexType, astContext.UnsignedIntTy))
+    index = castToType(index, indexType, astContext.UnsignedIntTy,
+                       srcExpr->getExprLoc(), srcExpr->getSourceRange());
+  spvBuilder.createStore(indexVar, index, srcExpr->getExprLoc(),
+                         srcExpr->getSourceRange());
+}
+
+SpirvVariable *
+SpirvEmitter::createDescriptorHeapIndexVar(const VarDecl *dstVar) {
+  const std::string name = dstVar->getName().str() + ".descriptor.index";
+  return spvBuilder.addFnVar(astContext.UnsignedIntTy, dstVar->getLocation(),
+                             name);
+}
+
+bool SpirvEmitter::diagnoseDescriptorHeapAliasMixing(const VarDecl *dstVar,
+                                                     const Expr *srcExpr,
+                                                     SourceLocation loc) {
+  if (!spirvOptions.useDescriptorHeap || !dstVar || !srcExpr)
+    return false;
+
+  // Report once per variable; every later assignment stays rejected.
+  auto stateIt = descriptorHeapVarState.find(dstVar);
+  if (stateIt != descriptorHeapVarState.end() &&
+      stateIt->second == DescriptorHeapVarState::Mixed)
+    return true;
+
+  // Only the resource kinds that use the compile-time alias mechanism can be
+  // miscompiled by a mixed assignment. Other resources are stored into a real
+  // function variable, which merges correctly across control flow.
+  // RaytracingAccelerationStructure is covered too: a heap-initialized one is
+  // a compile-time alias (see tryToCreateDescriptorHeapAlias).
+  const QualType dstType = dstVar->getType();
+  const bool isASType = isRaytracingAccelerationStructure(dstType);
+  if (!isASType && !isRWTexture(dstType) && !isRWBuffer(dstType) &&
+      !isConstantTextureBuffer(dstType) &&
+      !isAKindOfStructuredOrByteBuffer(dstType))
+    return false;
+
+  const bool srcIsHeap = isHeapSourcedValue(srcExpr->IgnoreParenCasts());
+  const bool wasHeap = descriptorHeapImageAliasVars.count(dstVar) ||
+                       descriptorHeapBufferAliasVars.count(dstVar) ||
+                       (stateIt != descriptorHeapVarState.end() &&
+                        stateIt->second == DescriptorHeapVarState::Heap);
+  const bool wasBound = stateIt != descriptorHeapVarState.end() &&
+                        stateIt->second == DescriptorHeapVarState::Bound;
+  // A heap-initialized acceleration structure is a compile-time name for the
+  // handle loaded by its initializer, with no variable to store a new handle
+  // into, so any reassignment is rejected, whether the new value is a bound
+  // resource or another heap access. Image and buffer aliases can be
+  // retargeted heap-to-heap; for them only crossing between bound and heap
+  // resources is rejected.
+  const bool isASReassignment = isASType && wasHeap;
+  const bool mixingDetected =
+      (srcIsHeap && wasBound) || (!srcIsHeap && wasHeap);
+
+  if (isASReassignment || mixingDetected) {
+    if (isASReassignment)
+      emitError("reassigning a RaytracingAccelerationStructure initialized "
+                "from ResourceDescriptorHeap is not supported with "
+                "SPV_EXT_descriptor_heap",
+                loc);
+    else
+      emitError("mixing bound and descriptor heap resources in the same "
+                "variable is not supported with SPV_EXT_descriptor_heap",
+                loc);
+    // Leave the alias in place: heap-initialized buffer vars have doVarDecl
+    // return early (before createFnVar), making the alias their only handle;
+    // erasing it crashes downstream. The emitted error fails the compilation.
+    descriptorHeapVarState[dstVar] = DescriptorHeapVarState::Mixed;
+    return true;
+  }
+
+  if (!srcIsHeap)
+    descriptorHeapVarState[dstVar] = DescriptorHeapVarState::Bound;
+  return false;
+}
+
+bool SpirvEmitter::tryToAssignDescriptorHeapImageAlias(
+    const DeclaratorDecl *dstDecl, const Expr *srcExpr) {
+  if (!spirvOptions.useDescriptorHeap || !dstDecl || !srcExpr)
+    return false;
+
+  const auto *dstVar = dyn_cast<VarDecl>(dstDecl);
+  if (!dstVar ||
+      (!isRWTexture(dstVar->getType()) && !isRWBuffer(dstVar->getType())))
+    return false;
+
+  auto stateIt = descriptorHeapVarState.find(dstVar);
+  if (stateIt != descriptorHeapVarState.end() &&
+      stateIt->second == DescriptorHeapVarState::Mixed)
+    return false;
+
+  const Expr *src = srcExpr->IgnoreParenCasts();
+  auto found = descriptorHeapImageAccesses.find(src);
+  if (found == descriptorHeapImageAccesses.end()) {
+    // Fallback: src is a DeclRefExpr referencing an existing image alias
+    // variable. The Expr*-keyed access map is only populated for direct heap
+    // subscripts; consult the VarDecl-keyed alias map instead.
+    const auto *srcVar = dyn_cast_or_null<VarDecl>(getReferencedDef(src));
+    if (!srcVar)
+      return false;
+    const auto srcAliasIt = descriptorHeapImageAliasVars.find(srcVar);
+    if (srcAliasIt == descriptorHeapImageAliasVars.end())
+      return false;
+    const DescriptorHeapImageAlias &srcAlias = srcAliasIt->second;
+    DescriptorHeapImageAlias &dstAlias = descriptorHeapImageAliasVars[dstVar];
+    if (!dstAlias.indexVar)
+      dstAlias.indexVar = createDescriptorHeapIndexVar(dstVar);
+    dstAlias.imageType = srcAlias.imageType;
+    dstAlias.arrayType = srcAlias.arrayType;
+    dstAlias.heap = srcAlias.heap;
+    // Propagate the runtime index: load current slot from the source alias
+    // variable and store it into the destination's index variable.
+    SpirvInstruction *index = spvBuilder.createLoad(
+        astContext.UnsignedIntTy, srcAlias.indexVar, srcExpr->getExprLoc());
+    spvBuilder.createStore(dstAlias.indexVar, index, srcExpr->getExprLoc(),
+                           srcExpr->getSourceRange());
+    return true;
+  }
+
+  DescriptorHeapImageAlias &alias = descriptorHeapImageAliasVars[dstVar];
+  if (!alias.indexVar)
+    alias.indexVar = createDescriptorHeapIndexVar(dstVar);
+  alias.imageType = found->second.imageType;
+  alias.arrayType = found->second.arrayType;
+  alias.heap = found->second.heap;
+  storeDescriptorHeapIndex(alias.indexVar, found->second.index,
+                           found->second.indexType, srcExpr);
+  return true;
+}
+
+bool SpirvEmitter::tryToAssignDescriptorHeapImageAlias(const Expr *dstExpr,
+                                                       const Expr *srcExpr) {
+  return tryToAssignDescriptorHeapImageAlias(getReferencedDef(dstExpr),
+                                             srcExpr);
+}
+
+bool SpirvEmitter::tryToAssignDescriptorHeapBufferAlias(
+    const DeclaratorDecl *dstDecl, const Expr *srcExpr) {
+  if (!spirvOptions.useDescriptorHeap || !dstDecl || !srcExpr)
+    return false;
+
+  const auto *dstVar = dyn_cast<VarDecl>(dstDecl);
+  if (!dstVar || !(isConstantTextureBuffer(dstVar->getType()) ||
+                   isAKindOfStructuredOrByteBuffer(dstVar->getType())))
+    return false;
+
+  auto stateIt = descriptorHeapVarState.find(dstVar);
+  if (stateIt != descriptorHeapVarState.end() &&
+      stateIt->second == DescriptorHeapVarState::Mixed)
+    return false;
+
+  const Expr *src = srcExpr->IgnoreParenCasts();
+  auto found = descriptorHeapBufferAccesses.find(src);
+  if (found == descriptorHeapBufferAccesses.end()) {
+    // Fallback: src is a DeclRefExpr referencing an existing buffer alias
+    // variable. The Expr*-keyed access map is only populated for direct heap
+    // subscripts; consult the VarDecl-keyed alias map instead.
+    const auto *srcVar = dyn_cast_or_null<VarDecl>(getReferencedDef(src));
+    if (!srcVar)
+      return false;
+    const auto srcAliasIt = descriptorHeapBufferAliasVars.find(srcVar);
+    if (srcAliasIt == descriptorHeapBufferAliasVars.end())
+      return false;
+    const DescriptorHeapBufferAlias &srcAlias = srcAliasIt->second;
+    DescriptorHeapBufferAlias &dstAlias = descriptorHeapBufferAliasVars[dstVar];
+    if (!dstAlias.indexVar)
+      dstAlias.indexVar = createDescriptorHeapIndexVar(dstVar);
+    dstAlias.bufferPointerType = srcAlias.bufferPointerType;
+    dstAlias.arrayType = srcAlias.arrayType;
+    dstAlias.heap = srcAlias.heap;
+    dstAlias.layoutRule = srcAlias.layoutRule;
+    dstAlias.counterUnsupported = isRWStructuredBuffer(dstVar->getType());
+    // Propagate the runtime index: load current slot from the source alias
+    // variable and store it into the destination's index variable.
+    SpirvInstruction *index = spvBuilder.createLoad(
+        astContext.UnsignedIntTy, srcAlias.indexVar, srcExpr->getExprLoc());
+    spvBuilder.createStore(dstAlias.indexVar, index, srcExpr->getExprLoc(),
+                           srcExpr->getSourceRange());
+    return true;
+  }
+
+  DescriptorHeapBufferAlias &alias = descriptorHeapBufferAliasVars[dstVar];
+  if (!alias.indexVar)
+    alias.indexVar = createDescriptorHeapIndexVar(dstVar);
+  alias.bufferPointerType = found->second.bufferPointerType;
+  alias.arrayType = found->second.arrayType;
+  alias.heap = found->second.heap;
+  alias.layoutRule = found->second.layoutRule;
+  alias.counterUnsupported = isRWStructuredBuffer(dstVar->getType());
+  storeDescriptorHeapIndex(alias.indexVar, found->second.index,
+                           found->second.indexType, srcExpr);
+  return true;
+}
+
+bool SpirvEmitter::tryToAssignDescriptorHeapBufferAlias(const Expr *dstExpr,
+                                                        const Expr *srcExpr) {
+  return tryToAssignDescriptorHeapBufferAlias(getReferencedDef(dstExpr),
+                                              srcExpr);
+}
+
+SpirvInstruction *
+SpirvEmitter::emitDescriptorHeapBufferPointer(const VarDecl *decl,
+                                              SourceLocation loc) {
+  // Lowering: OpLoad of saved index -> OpUntypedAccessChainKHR +
+  // OpBufferPointerEXT.
+  auto found = descriptorHeapBufferAliasVars.find(decl);
+  if (found == descriptorHeapBufferAliasVars.end())
+    return nullptr;
+
+  SpirvInstruction *descriptorPtr = emitDescriptorHeapAccessChain(
+      found->second.arrayType, found->second.heap, found->second.indexVar, loc);
+  SpirvUnaryOp *bufferDataPtr = spvBuilder.createUnaryOp(
+      spv::Op::OpBufferPointerEXT, found->second.bufferPointerType,
+      descriptorPtr, loc);
+  bufferDataPtr->setStorageClass(
+      found->second.bufferPointerType->getStorageClass());
+  bufferDataPtr->setLayoutRule(found->second.layoutRule);
+  bufferDataPtr->setRValue(false);
+  return bufferDataPtr;
+}
+
+SpirvInstruction *SpirvEmitter::emitDescriptorHeapImageTexelPointer(
+    const VarDecl *decl, SpirvInstruction *coordinate, SpirvInstruction *sample,
+    QualType resultType, SourceLocation loc) {
+  auto found = descriptorHeapImageAliasVars.find(decl);
+  if (found == descriptorHeapImageAliasVars.end())
+    return nullptr;
+
+  SpirvInstruction *descriptorPtr = emitDescriptorHeapAccessChain(
+      found->second.arrayType, found->second.heap, found->second.indexVar, loc);
+  SpirvUntypedImageTexelPointerEXT *ptr =
+      spvBuilder.createUntypedImageTexelPointerEXT(
+          resultType, found->second.imageType, descriptorPtr, coordinate,
+          sample, loc);
+  ptr->setStorageClass(spv::StorageClass::Image);
+  return ptr;
+}
+
+// Descriptor-heap buffers: ConstantBuffer -> Uniform (UBO);
+// StructuredBuffer/RW/ByteAddress/TextureBuffer -> StorageBuffer (SSBO).
+// Placed here because opaque OpTypeBufferEXT has no pointee interface type,
+// so RemoveBufferBlockVisitor cannot infer/correct its storage class
+// post-lowering.
+static spv::StorageClass
+getDescriptorHeapBufferStorageClass(QualType resourceType) {
+  return isConstantBuffer(resourceType) ? spv::StorageClass::Uniform
+                                        : spv::StorageClass::StorageBuffer;
+}
+
+SpirvInstruction *SpirvEmitter::emitDescriptorHeapBufferAccess(
+    QualType resourceType, SpirvInstruction *heapVar, SpirvInstruction *index,
+    const Expr *expr, const Expr *baseExpr, const Expr *indexExpr) {
+  // Lowering: OpUntypedAccessChainKHR -> OpBufferPointerEXT.
+  const UntypedPointerKHRType *untypedUniformConstantType =
+      spvContext.getUntypedPointerKHRType(spv::StorageClass::UniformConstant);
+  LowerTypeVisitor lowerTypeVisitor(astContext, spvContext, spirvOptions,
+                                    spvBuilder);
+
+  // Select storage class and layout rule for this buffer kind:
+  // ConstantBuffer -> Uniform (UBO); all others -> StorageBuffer (SSBO).
+  // Passing a concrete layout rule (not Void) makes lowerType return the bare
+  // type rather than a Uniform alias pointer, so we apply the correct storage
+  // class here without patching LowerTypeVisitor or RemoveBufferBlockVisitor.
+  const spv::StorageClass bufferSC =
+      getDescriptorHeapBufferStorageClass(resourceType);
+  SpirvLayoutRule layoutRule;
+  if (isConstantBuffer(resourceType))
+    layoutRule = spirvOptions.cBufferLayoutRule;
+  else if (isTextureBuffer(resourceType))
+    layoutRule = spirvOptions.tBufferLayoutRule;
+  else
+    layoutRule = spirvOptions.sBufferLayoutRule;
+
+  const SpirvType *bufferDataType = lowerTypeVisitor.lowerType(
+      resourceType, layoutRule, llvm::None, baseExpr->getExprLoc());
+  const SpirvPointerType *bufferDataPointerType =
+      spvContext.getPointerType(bufferDataType, bufferSC);
+
+  const BufferEXTType *bufferDescriptorType =
+      spvContext.getBufferEXTType(bufferSC);
+  const SpirvType *arrayType =
+      getDescriptorHeapRuntimeArrayType(bufferDescriptorType);
+  SpirvUntypedAccessChainKHR *untypedAccessChainPtr =
+      spvBuilder.createUntypedAccessChainKHR(untypedUniformConstantType,
+                                             arrayType, heapVar, index,
+                                             baseExpr->getExprLoc());
+  SpirvUnaryOp *bufferDataPtr = spvBuilder.createUnaryOp(
+      spv::Op::OpBufferPointerEXT, bufferDataPointerType, untypedAccessChainPtr,
+      baseExpr->getExprLoc());
+  bufferDataPtr->setStorageClass(bufferSC);
+  bufferDataPtr->setLayoutRule(layoutRule);
+  bufferDataPtr->setRValue(false);
+  if (isRasterizerOrderedView(resourceType)) {
+    bufferDataPtr->setRasterizerOrdered(true);
+    spvBuilder.addExecutionMode(entryFunction,
+                                declIdMapper.getInterlockExecutionMode(), {},
+                                baseExpr->getExprLoc());
+  }
+  descriptorHeapBufferAccesses[expr] = {
+      bufferDataPointerType, arrayType, heapVar, index,
+      indexExpr->getType(),  layoutRule};
+  return bufferDataPtr;
 }
 
 SpirvInstruction *
@@ -4956,6 +5700,15 @@ SpirvEmitter::incDecRWACSBufferCounter(const CXXMemberCallExpr *expr,
     // object, e.g., if the source code is foo(...).IncrementCounter(), we still
     // want to emit the code for foo(...).
     (void)doExpr(object);
+  }
+
+  if (isDescriptorHeapCounterUnsupported(object) ||
+      (spirvOptions.useDescriptorHeap &&
+       isDescriptorHeap(object->IgnoreParenCasts()))) {
+    emitError("counter operations on heap-loaded RWStructuredBuffer are not "
+              "supported with SPV_EXT_descriptor_heap",
+              expr->getCallee()->getExprLoc());
+    return nullptr;
   }
 
   auto *counter = getFinalACSBufferCounterInstruction(object);
@@ -5001,9 +5754,14 @@ bool SpirvEmitter::tryToAssignCounterVar(const DeclaratorDecl *dstDecl,
 
   // Handle AssocCounter#1 (see CounterVarFields comment)
   if (const auto *dstPair =
-          declIdMapper.createOrGetCounterIdAliasPair(dstDecl)) {
+          declIdMapper.getOrCreateCounterIdAliasPair(dstDecl)) {
     auto *srcCounter = getFinalACSBufferCounterInstruction(srcExpr);
     if (!srcCounter) {
+      if (spirvOptions.useDescriptorHeap &&
+          isHeapSourcedValue(srcExpr->IgnoreParenCasts())) {
+        markDescriptorHeapCounterUnsupported(dstDecl);
+        return true;
+      }
       emitFatalError("cannot find the associated counter variable",
                      srcExpr->getExprLoc());
       return false;
@@ -5043,6 +5801,11 @@ bool SpirvEmitter::tryToAssignCounterVar(const Expr *dstExpr,
   auto *srcCounter = getFinalACSBufferCounterInstruction(srcExpr);
 
   if ((dstCounter == nullptr) != (srcCounter == nullptr)) {
+    if (spirvOptions.useDescriptorHeap && dstCounter &&
+        isHeapSourcedValue(srcExpr->IgnoreParenCasts())) {
+      markDescriptorHeapCounterUnsupported(getReferencedDef(dstExpr));
+      return true;
+    }
     emitFatalError("cannot handle associated counter variable assignment",
                    srcExpr->getExprLoc());
     return false;
@@ -5108,14 +5871,14 @@ SpirvEmitter::getFinalACSBufferCounterInstruction(const Expr *expr) {
 const CounterIdAliasPair *
 SpirvEmitter::getFinalACSBufferCounter(const Expr *expr) {
   // AssocCounter#1: referencing some stand-alone variable
-  if (const auto *decl = getReferencedDef(expr))
-    return declIdMapper.createOrGetCounterIdAliasPair(decl);
+  if (const DeclaratorDecl *decl = getReferencedDef(expr))
+    return declIdMapper.getOrCreateCounterIdAliasPair(decl);
 
   const Expr *expr_withoutcasts = expr->IgnoreParenCasts();
   if (isResourceDescriptorHeap(expr_withoutcasts->getType())) {
     const Expr *base = nullptr;
     getDescriptorHeapOperands(expr_withoutcasts, &base, /* index= */ nullptr);
-    return declIdMapper.createOrGetCounterIdAliasPair(getReferencedDef(base));
+    return declIdMapper.getOrCreateCounterIdAliasPair(getReferencedDef(base));
   }
 
   // AssocCounter#2: referencing some non-struct field
@@ -5126,7 +5889,7 @@ SpirvEmitter::getFinalACSBufferCounter(const Expr *expr) {
       (base && isa<CXXThisExpr>(base))
           ? getOrCreateDeclForMethodObject(cast<CXXMethodDecl>(curFunction))
           : getReferencedDef(base);
-  return declIdMapper.getCounterIdAliasPair(decl, &rawIndices);
+  return declIdMapper.getOrCreateCounterIdAliasPair(decl, &rawIndices);
 }
 
 const CounterVarFields *SpirvEmitter::getIntermediateACSBufferCounter(
@@ -5174,6 +5937,8 @@ SpirvEmitter::processACSBufferAppendConsume(const CXXMemberCallExpr *expr) {
       expr, isAppend,
       // We have already translated the object in the above. Avoid duplication.
       /*loadObject=*/false);
+  if (!index)
+    return nullptr;
 
   auto bufferElemTy = hlsl::GetHLSLResourceResultType(object->getType());
 
@@ -5596,16 +6361,18 @@ SpirvEmitter::processIntrinsicMemberCall(const CXXMemberCallExpr *expr,
     retVal = processTextureLevelOfDetail(expr, /* unclamped */ true);
     break;
   case IntrinsicOp::MOP_IncrementCounter:
-    retVal = spvBuilder.createUnaryOp(
-        spv::Op::OpBitcast, astContext.UnsignedIntTy,
-        incDecRWACSBufferCounter(expr, /*isInc*/ true),
-        expr->getCallee()->getExprLoc(), expr->getCallee()->getSourceRange());
+    if (SpirvInstruction *counter =
+            incDecRWACSBufferCounter(expr, /*isInc*/ true))
+      retVal = spvBuilder.createUnaryOp(
+          spv::Op::OpBitcast, astContext.UnsignedIntTy, counter,
+          expr->getCallee()->getExprLoc(), expr->getCallee()->getSourceRange());
     break;
   case IntrinsicOp::MOP_DecrementCounter:
-    retVal = spvBuilder.createUnaryOp(
-        spv::Op::OpBitcast, astContext.UnsignedIntTy,
-        incDecRWACSBufferCounter(expr, /*isInc*/ false),
-        expr->getCallee()->getExprLoc(), expr->getCallee()->getSourceRange());
+    if (SpirvInstruction *counter =
+            incDecRWACSBufferCounter(expr, /*isInc*/ false))
+      retVal = spvBuilder.createUnaryOp(
+          spv::Op::OpBitcast, astContext.UnsignedIntTy, counter,
+          expr->getCallee()->getExprLoc(), expr->getCallee()->getSourceRange());
     break;
   case IntrinsicOp::MOP_Append:
     if (hlsl::IsHLSLStreamOutputType(
@@ -5796,9 +6563,11 @@ void SpirvEmitter::handleOptionalTextureSampleArgs(
 
   if (index >= numArgs)
     return;
-
-  *clamp = doExpr(expr->getArg(index));
-  index++;
+  bool hasClampArg = expr->getArg(index)->getType()->isFloatingType();
+  if (hasClampArg) {
+    *clamp = doExpr(expr->getArg(index));
+    index++;
+  }
 
   if (index >= numArgs)
     return;
@@ -5816,6 +6585,9 @@ SpirvEmitter::processTextureSampleGather(const CXXMemberCallExpr *expr,
   //                           [, int Offset]
   //                           [, float Clamp]
   //                           [, out uint Status]);
+  //
+  // Their SampledTexture variants have the same signature without the
+  // sampler_state parameter.
   //
   // For TextureCube and TextureCubeArray:
   // DXGI_FORMAT Object.Sample(sampler_state S,
@@ -5835,35 +6607,34 @@ SpirvEmitter::processTextureSampleGather(const CXXMemberCallExpr *expr,
   //                                [, uint Status]);
   //
   // Other Texture types do not have a Gather method.
-
-  const auto numArgs = expr->getNumArgs();
   const auto loc = expr->getExprLoc();
   const auto range = expr->getSourceRange();
-  const bool hasStatusArg =
-      expr->getArg(numArgs - 1)->getType()->isUnsignedIntegerType();
-
-  SpirvInstruction *clamp = nullptr;
-  if (numArgs > 2 && expr->getArg(2)->getType()->isFloatingType())
-    clamp = doExpr(expr->getArg(2));
-  else if (numArgs > 3 && expr->getArg(3)->getType()->isFloatingType())
-    clamp = doExpr(expr->getArg(3));
-  const bool hasClampArg = (clamp != 0);
-  const auto status =
-      hasStatusArg ? doExpr(expr->getArg(numArgs - 1)) : nullptr;
-
-  // Subtract 1 for status (if it exists), subtract 1 for clamp (if it exists),
-  // and subtract 2 for sampler_state and location.
-  const bool hasOffsetArg = numArgs - hasStatusArg - hasClampArg - 2 > 0;
 
   const auto *imageExpr = expr->getImplicitObjectArgument();
   const QualType imageType = imageExpr->getType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
+
+  int samplerIndex, coordIndex, offsetIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordIndex = 0;
+    offsetIndex = 1;
+  } else {
+    samplerIndex = 0;
+    coordIndex = 1;
+    offsetIndex = 2;
+  }
+
   auto *image = loadIfGLValue(imageExpr);
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  // .Sample()/.Gather() may have a third optional paramter for offset.
+  SpirvInstruction *sampler =
+      samplerIndex >= 0 ? doExpr(expr->getArg(samplerIndex)) : nullptr;
+  auto *coordinate = doExpr(expr->getArg(coordIndex));
+
   SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
-  if (hasOffsetArg)
-    handleOffsetInMethodCall(expr, 2, &constOffset, &varOffset);
+  SpirvInstruction *clamp = nullptr;
+  SpirvInstruction *status = nullptr;
+  handleOptionalTextureSampleArgs(expr, offsetIndex, &constOffset, &varOffset,
+                                  &clamp, &status);
 
   const auto retType = expr->getDirectCallee()->getReturnType();
   if (isSample) {
@@ -5896,6 +6667,8 @@ SpirvEmitter::processTextureSampleBiasLevel(const CXXMemberCallExpr *expr,
   //                               [, int Offset]
   //                               [, float clamp]
   //                               [, out uint Status]);
+  // Their SampledTexture variants have the same signature without the
+  // sampler_state parameter.
   //
   // For TextureCube and TextureCubeArray:
   // DXGI_FORMAT Object.SampleBias(sampler_state S,
@@ -5910,6 +6683,8 @@ SpirvEmitter::processTextureSampleBiasLevel(const CXXMemberCallExpr *expr,
   //                                float LOD
   //                                [, int Offset]
   //                                [, out uint Status]);
+  // Their SampledTexture variants have the same signature without the
+  // sampler_state parameter.
   //
   // For TextureCube and TextureCubeArray:
   // DXGI_FORMAT Object.SampleLevel(sampler_state S,
@@ -5917,41 +6692,40 @@ SpirvEmitter::processTextureSampleBiasLevel(const CXXMemberCallExpr *expr,
   //                                float LOD
   //                                [, out uint Status]);
 
-  const auto numArgs = expr->getNumArgs();
-  const bool hasStatusArg =
-      expr->getArg(numArgs - 1)->getType()->isUnsignedIntegerType();
-  auto *status = hasStatusArg ? doExpr(expr->getArg(numArgs - 1)) : nullptr;
-
-  SpirvInstruction *clamp = nullptr;
-  // The .SampleLevel() methods do not take the clamp argument.
-  if (isBias) {
-    if (numArgs > 3 && expr->getArg(3)->getType()->isFloatingType())
-      clamp = doExpr(expr->getArg(3));
-    else if (numArgs > 4 && expr->getArg(4)->getType()->isFloatingType())
-      clamp = doExpr(expr->getArg(4));
-  }
-  const bool hasClampArg = clamp != nullptr;
-
-  // Subtract 1 for clamp (if it exists), 1 for status (if it exists),
-  // and 3 for sampler_state, location, and Bias/LOD.
-  const bool hasOffsetArg = numArgs - hasClampArg - hasStatusArg - 3 > 0;
-
   const auto *imageExpr = expr->getImplicitObjectArgument();
   const QualType imageType = imageExpr->getType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
+
+  int samplerIndex, coordinateIndex, biasIndex, offsetIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordinateIndex = 0;
+    biasIndex = 1;
+    offsetIndex = 2;
+  } else {
+    samplerIndex = 0;
+    coordinateIndex = 1;
+    biasIndex = 2;
+    offsetIndex = 3;
+  }
+
   auto *image = loadIfGLValue(imageExpr);
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
+  auto *sampler =
+      samplerIndex < 0 ? nullptr : doExpr(expr->getArg(samplerIndex));
+  auto *coordinate = doExpr(expr->getArg(coordinateIndex));
   SpirvInstruction *lod = nullptr;
   SpirvInstruction *bias = nullptr;
   if (isBias) {
-    bias = doExpr(expr->getArg(2));
+    bias = doExpr(expr->getArg(biasIndex));
   } else {
-    lod = doExpr(expr->getArg(2));
+    lod = doExpr(expr->getArg(biasIndex));
   }
-  // If offset is present in .Bias()/.SampleLevel(), it is the fourth argument.
+
   SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
-  if (hasOffsetArg)
-    handleOffsetInMethodCall(expr, 3, &constOffset, &varOffset);
+  SpirvInstruction *clamp = nullptr;
+  SpirvInstruction *status = nullptr;
+  handleOptionalTextureSampleArgs(expr, offsetIndex, &constOffset, &varOffset,
+                                  &clamp, &status);
 
   const auto retType = expr->getDirectCallee()->getReturnType();
 
@@ -5978,6 +6752,8 @@ SpirvEmitter::processTextureSampleGrad(const CXXMemberCallExpr *expr) {
   //                               [, int Offset]
   //                               [, float Clamp]
   //                               [, out uint Status]);
+  // Their SampledTexture variants have the same signature without the
+  // sampler_state parameter.
   //
   // For TextureCube and TextureCubeArray:
   // DXGI_FORMAT Object.SampleGrad(sampler_state S,
@@ -5987,33 +6763,36 @@ SpirvEmitter::processTextureSampleGrad(const CXXMemberCallExpr *expr) {
   //                               [, float Clamp]
   //                               [, out uint Status]);
 
-  const auto numArgs = expr->getNumArgs();
-  const bool hasStatusArg =
-      expr->getArg(numArgs - 1)->getType()->isUnsignedIntegerType();
-  auto *status = hasStatusArg ? doExpr(expr->getArg(numArgs - 1)) : nullptr;
-
-  SpirvInstruction *clamp = nullptr;
-  if (numArgs > 4 && expr->getArg(4)->getType()->isFloatingType())
-    clamp = doExpr(expr->getArg(4));
-  else if (numArgs > 5 && expr->getArg(5)->getType()->isFloatingType())
-    clamp = doExpr(expr->getArg(5));
-  const bool hasClampArg = clamp != nullptr;
-
-  // Subtract 1 for clamp (if it exists), 1 for status (if it exists),
-  // and 4 for sampler_state, location, DDX, and DDY;
-  const bool hasOffsetArg = numArgs - hasClampArg - hasStatusArg - 4 > 0;
-
   const auto *imageExpr = expr->getImplicitObjectArgument();
   const QualType imageType = imageExpr->getType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
+
+  int samplerIndex, coordinateIndex, ddxIndex, ddyIndex, offsetIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordinateIndex = 0;
+    ddxIndex = 1;
+    ddyIndex = 2;
+    offsetIndex = 3;
+  } else {
+    samplerIndex = 0;
+    coordinateIndex = 1;
+    ddxIndex = 2;
+    ddyIndex = 3;
+    offsetIndex = 4;
+  }
+
   auto *image = loadIfGLValue(imageExpr);
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  auto *ddx = doExpr(expr->getArg(2));
-  auto *ddy = doExpr(expr->getArg(3));
-  // If offset is present in .SampleGrad(), it is the fifth argument.
+  auto *sampler = samplerIndex < 0 ? nullptr : doExpr(expr->getArg(0));
+  auto *coordinate = doExpr(expr->getArg(coordinateIndex));
+  auto *ddx = doExpr(expr->getArg(ddxIndex));
+  auto *ddy = doExpr(expr->getArg(ddyIndex));
+
   SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
-  if (hasOffsetArg)
-    handleOffsetInMethodCall(expr, 4, &constOffset, &varOffset);
+  SpirvInstruction *clamp = nullptr;
+  SpirvInstruction *status = nullptr;
+  handleOptionalTextureSampleArgs(expr, offsetIndex, &constOffset, &varOffset,
+                                  &clamp, &status);
 
   const auto retType = expr->getDirectCallee()->getReturnType();
   return createImageSample(
@@ -6038,6 +6817,8 @@ SpirvEmitter::processTextureSampleCmp(const CXXMemberCallExpr *expr) {
   //   [, float Clamp]
   //   [, out uint Status]
   // );
+  // SampledTexture variants have the same signature without the
+  // sampler_state parameter.
   //
   // For TextureCube and TextureCubeArray:
   // float Object.SampleCmp(
@@ -6048,34 +6829,35 @@ SpirvEmitter::processTextureSampleCmp(const CXXMemberCallExpr *expr) {
   //   [, out uint Status]
   // );
 
-  const auto numArgs = expr->getNumArgs();
-  const bool hasStatusArg =
-      expr->getArg(numArgs - 1)->getType()->isUnsignedIntegerType();
-  auto *status = hasStatusArg ? doExpr(expr->getArg(numArgs - 1)) : nullptr;
-
-  SpirvInstruction *clamp = nullptr;
-  if (numArgs > 3 && expr->getArg(3)->getType()->isFloatingType())
-    clamp = doExpr(expr->getArg(3));
-  else if (numArgs > 4 && expr->getArg(4)->getType()->isFloatingType())
-    clamp = doExpr(expr->getArg(4));
-  const bool hasClampArg = clamp != nullptr;
-
   const auto *imageExpr = expr->getImplicitObjectArgument();
-  auto *image = loadIfGLValue(imageExpr);
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  auto *compareVal = doExpr(expr->getArg(2));
-  // If offset is present in .SampleCmp(), it will be the fourth argument.
-  SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
+  const QualType imageType = imageExpr->getType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
 
-  // Subtract 1 for clamp (if it exists), 1 for status (if it exists),
-  // and 3 for sampler_state, location, and compare_value.
-  const bool hasOffsetArg = numArgs - hasStatusArg - hasClampArg - 3 > 0;
-  if (hasOffsetArg)
-    handleOffsetInMethodCall(expr, 3, &constOffset, &varOffset);
+  int samplerIndex, coordinateIndex, compareValIndex, offsetIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordinateIndex = 0;
+    compareValIndex = 1;
+    offsetIndex = 2;
+  } else {
+    samplerIndex = 0;
+    coordinateIndex = 1;
+    compareValIndex = 2;
+    offsetIndex = 3;
+  }
+
+  auto *image = loadIfGLValue(imageExpr);
+  auto *sampler = samplerIndex < 0 ? nullptr : doExpr(expr->getArg(0));
+  auto *coordinate = doExpr(expr->getArg(coordinateIndex));
+  auto *compareVal = doExpr(expr->getArg(compareValIndex));
+
+  SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
+  SpirvInstruction *clamp = nullptr;
+  SpirvInstruction *status = nullptr;
+  handleOptionalTextureSampleArgs(expr, offsetIndex, &constOffset, &varOffset,
+                                  &clamp, &status);
 
   const auto retType = expr->getDirectCallee()->getReturnType();
-  const auto imageType = imageExpr->getType();
 
   addDerivativeGroupExecutionMode();
 
@@ -6101,6 +6883,8 @@ SpirvEmitter::processTextureSampleCmpBias(const CXXMemberCallExpr *expr) {
   //   [, float Clamp]
   //   [, out uint Status]
   // );
+  // SampledTexture variants have the same signature without the
+  // sampler_state parameter.
   //
   // For TextureCube and TextureCubeArray:
   // float Object.SampleCmpBias(
@@ -6114,21 +6898,37 @@ SpirvEmitter::processTextureSampleCmpBias(const CXXMemberCallExpr *expr) {
 
   const auto *imageExpr = expr->getImplicitObjectArgument();
   auto *image = loadIfGLValue(imageExpr);
+  const auto imageType = imageExpr->getType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
 
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  auto *compareVal = doExpr(expr->getArg(2));
-  auto *bias = doExpr(expr->getArg(3));
+  int samplerIndex, coordinateIndex, compareValIndex, biasIndex, offsetIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordinateIndex = 0;
+    compareValIndex = 1;
+    biasIndex = 2;
+    offsetIndex = 3;
+  } else {
+    samplerIndex = 0;
+    coordinateIndex = 1;
+    compareValIndex = 2;
+    biasIndex = 3;
+    offsetIndex = 4;
+  }
+
+  auto *sampler =
+      samplerIndex < 0 ? nullptr : doExpr(expr->getArg(samplerIndex));
+  auto *coordinate = doExpr(expr->getArg(coordinateIndex));
+  auto *compareVal = doExpr(expr->getArg(compareValIndex));
+  auto *bias = doExpr(expr->getArg(biasIndex));
 
   SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
   SpirvInstruction *clamp = nullptr;
   SpirvInstruction *status = nullptr;
-
-  handleOptionalTextureSampleArgs(expr, 4, &constOffset, &varOffset, &clamp,
-                                  &status);
+  handleOptionalTextureSampleArgs(expr, offsetIndex, &constOffset, &varOffset,
+                                  &clamp, &status);
 
   const auto retType = expr->getDirectCallee()->getReturnType();
-  const auto imageType = imageExpr->getType();
 
   addDerivativeGroupExecutionMode();
 
@@ -6151,6 +6951,8 @@ SpirvEmitter::processTextureSampleCmpGrad(const CXXMemberCallExpr *expr) {
   //                               [, int Offset]
   //                               [, float Clamp]
   //                               [, out uint Status]);
+  // Their SampledTexture variants have the same signature without the
+  // sampler_state parameter.
   //
   // For TextureCube and TextureCubeArray:
   // DXGI_FORMAT Object.SampleGrad(sampler_state S,
@@ -6164,19 +6966,38 @@ SpirvEmitter::processTextureSampleCmpGrad(const CXXMemberCallExpr *expr) {
   const auto *imageExpr = expr->getImplicitObjectArgument();
   const QualType imageType = imageExpr->getType();
   auto *image = loadIfGLValue(imageExpr);
+  const bool isImageSampledTexture = isSampledTexture(imageType);
 
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  auto *compareVal = doExpr(expr->getArg(2));
-  auto *ddx = doExpr(expr->getArg(3));
-  auto *ddy = doExpr(expr->getArg(4));
+  int samplerIndex, coordinateIndex, compareValIndex, ddxIndex, ddyIndex,
+      offsetIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordinateIndex = 0;
+    compareValIndex = 1;
+    ddxIndex = 2;
+    ddyIndex = 3;
+    offsetIndex = 4;
+  } else {
+    samplerIndex = 0;
+    coordinateIndex = 1;
+    compareValIndex = 2;
+    ddxIndex = 3;
+    ddyIndex = 4;
+    offsetIndex = 5;
+  }
+
+  auto *sampler =
+      samplerIndex < 0 ? nullptr : doExpr(expr->getArg(samplerIndex));
+  auto *coordinate = doExpr(expr->getArg(coordinateIndex));
+  auto *compareVal = doExpr(expr->getArg(compareValIndex));
+  auto *ddx = doExpr(expr->getArg(ddxIndex));
+  auto *ddy = doExpr(expr->getArg(ddyIndex));
 
   SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
   SpirvInstruction *clamp = nullptr;
   SpirvInstruction *status = nullptr;
-
-  handleOptionalTextureSampleArgs(expr, 5, &constOffset, &varOffset, &clamp,
-                                  &status);
+  handleOptionalTextureSampleArgs(expr, offsetIndex, &constOffset, &varOffset,
+                                  &clamp, &status);
 
   const auto retType = expr->getDirectCallee()->getReturnType();
   return createImageSample(
@@ -6206,6 +7027,9 @@ SpirvEmitter::processTextureSampleCmpLevelZero(const CXXMemberCallExpr *expr) {
   //   [, out uint Status]
   // );
   //
+  // SampledTexture variants have the same signature without the
+  // sampler_state parameter.
+  //
   // For TextureCube and TextureCubeArray:
   // float Object.SampleCmpLevelZero(
   //   SamplerComparisonState S,
@@ -6214,27 +7038,38 @@ SpirvEmitter::processTextureSampleCmpLevelZero(const CXXMemberCallExpr *expr) {
   //   [, out uint Status]
   // );
 
-  const auto numArgs = expr->getNumArgs();
-  const bool hasStatusArg =
-      expr->getArg(numArgs - 1)->getType()->isUnsignedIntegerType();
-  auto *status = hasStatusArg ? doExpr(expr->getArg(numArgs - 1)) : nullptr;
-
   const auto *imageExpr = expr->getImplicitObjectArgument();
+  const auto imageType = imageExpr->getType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
+
+  int samplerIndex, coordIndex, compareValIndex, offsetIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordIndex = 0;
+    compareValIndex = 1;
+    offsetIndex = 2;
+  } else {
+    samplerIndex = 0;
+    coordIndex = 1;
+    compareValIndex = 2;
+    offsetIndex = 3;
+  }
+
   auto *image = loadIfGLValue(imageExpr);
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  auto *compareVal = doExpr(expr->getArg(2));
+  auto *sampler =
+      samplerIndex < 0 ? nullptr : doExpr(expr->getArg(samplerIndex));
+  auto *coordinate = doExpr(expr->getArg(coordIndex));
+  auto *compareVal = doExpr(expr->getArg(compareValIndex));
   auto *lod =
       spvBuilder.getConstantFloat(astContext.FloatTy, llvm::APFloat(0.0f));
 
-  // If offset is present in .SampleCmp(), it will be the fourth argument.
   SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
-  const bool hasOffsetArg = numArgs - hasStatusArg - 3 > 0;
-  if (hasOffsetArg)
-    handleOffsetInMethodCall(expr, 3, &constOffset, &varOffset);
+  SpirvInstruction *clamp = nullptr;
+  SpirvInstruction *status = nullptr;
+  handleOptionalTextureSampleArgs(expr, offsetIndex, &constOffset, &varOffset,
+                                  &clamp, &status);
 
   const auto retType = expr->getDirectCallee()->getReturnType();
-  const auto imageType = imageExpr->getType();
 
   return createImageSample(
       retType, imageType, image, sampler, coordinate, compareVal,
@@ -6258,6 +7093,8 @@ SpirvEmitter::processTextureSampleCmpLevel(const CXXMemberCallExpr *expr) {
   //   [, int Offset]
   //   [, out uint Status]
   // );
+  // SampledTexture variants have the same signature without the
+  // sampler_state parameter.
   //
   // For TextureCube and TextureCubeArray:
   // float Object.SampleCmpLevel(
@@ -6274,20 +7111,38 @@ SpirvEmitter::processTextureSampleCmpLevel(const CXXMemberCallExpr *expr) {
   auto *status = hasStatusArg ? doExpr(expr->getArg(numArgs - 1)) : nullptr;
 
   const auto *imageExpr = expr->getImplicitObjectArgument();
+  const auto imageType = imageExpr->getType();
+  const bool isImageSampledTexture = isSampledTexture(imageType);
+
+  int samplerIndex, coordIndex, compareValIndex, lodIndex, offsetIndex;
+  if (isImageSampledTexture) {
+    samplerIndex = -1; // non-existant
+    coordIndex = 0;
+    compareValIndex = 1;
+    lodIndex = 2;
+    offsetIndex = 3;
+  } else {
+    samplerIndex = 0;
+    coordIndex = 1;
+    compareValIndex = 2;
+    lodIndex = 3;
+    offsetIndex = 4;
+  }
+
   auto *image = loadIfGLValue(imageExpr);
-  auto *sampler = doExpr(expr->getArg(0));
-  auto *coordinate = doExpr(expr->getArg(1));
-  auto *compareVal = doExpr(expr->getArg(2));
-  auto *lod = doExpr(expr->getArg(3));
+  auto *sampler =
+      samplerIndex < 0 ? nullptr : doExpr(expr->getArg(samplerIndex));
+  auto *coordinate = doExpr(expr->getArg(coordIndex));
+  auto *compareVal = doExpr(expr->getArg(compareValIndex));
+  auto *lod = doExpr(expr->getArg(lodIndex));
 
   // If offset is present in .SampleCmp(), it will be the fourth argument.
   SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
-  const bool hasOffsetArg = numArgs - hasStatusArg - 4 > 0;
+  const bool hasOffsetArg = numArgs - hasStatusArg - offsetIndex > 0;
   if (hasOffsetArg)
-    handleOffsetInMethodCall(expr, 4, &constOffset, &varOffset);
+    handleOffsetInMethodCall(expr, offsetIndex, &constOffset, &varOffset);
 
   const auto retType = expr->getDirectCallee()->getReturnType();
-  const auto imageType = imageExpr->getType();
 
   return createImageSample(
       retType, imageType, image, sampler, coordinate, compareVal,
@@ -6300,7 +7155,8 @@ SpirvEmitter::processTextureSampleCmpLevel(const CXXMemberCallExpr *expr) {
 SpirvInstruction *
 SpirvEmitter::processBufferTextureLoad(const CXXMemberCallExpr *expr) {
   // Signature:
-  // For Texture1D, Texture1DArray, Texture2D, Texture2DArray, Texture3D:
+  // For Texture1D, Texture1DArray, Texture2D, Texture2DArray, Texture3D
+  // and their SampledTexture variants:
   // ret Object.Load(int Location
   //                 [, int Offset]
   //                 [, uint status]);
@@ -6342,23 +7198,27 @@ SpirvEmitter::processBufferTextureLoad(const CXXMemberCallExpr *expr) {
 
   const auto numArgs = expr->getNumArgs();
   const auto *locationArg = expr->getArg(0);
-  const bool textureMS = isTextureMS(objectType);
+  const bool textureMS =
+      isTextureMS(objectType) || isSampledTextureMS(objectType);
   const bool hasStatusArg =
       expr->getArg(numArgs - 1)->getType()->isUnsignedIntegerType();
   auto *status = hasStatusArg ? doExpr(expr->getArg(numArgs - 1)) : nullptr;
 
   auto loc = expr->getExprLoc();
   auto range = expr->getSourceRange();
-  if (isBuffer(objectType) || isRWBuffer(objectType) || isRWTexture(objectType))
+  if (isBuffer(objectType) || isRWBuffer(objectType) ||
+      isRWTexture(objectType)) {
+    auto *sample = textureMS ? doExpr(expr->getArg(1)) : nullptr;
     return processBufferTextureLoad(object, doExpr(locationArg),
-                                    /*constOffset*/ nullptr, /*lod*/ nullptr,
+                                    /*constOffset*/ nullptr, /*lod*/ sample,
                                     /*residencyCode*/ status, loc, range);
+  }
 
   // Subtract 1 for status (if it exists), and 1 for sampleIndex (if it exists),
   // and 1 for location.
   const bool hasOffsetArg = numArgs - hasStatusArg - textureMS - 1 > 0;
 
-  if (isTexture(objectType)) {
+  if (isTexture(objectType) || isSampledTexture(objectType)) {
     // .Load() has a second optional paramter for offset.
     SpirvInstruction *location = doExpr(locationArg);
     SpirvInstruction *constOffset = nullptr, *varOffset = nullptr;
@@ -6403,7 +7263,8 @@ SpirvInstruction *
 SpirvEmitter::processGetDimensions(const CXXMemberCallExpr *expr) {
   const auto objectType = expr->getImplicitObjectArgument()->getType();
   if (isTexture(objectType) || isRWTexture(objectType) ||
-      isBuffer(objectType) || isRWBuffer(objectType)) {
+      isBuffer(objectType) || isRWBuffer(objectType) ||
+      isSampledTexture(objectType)) {
     return processBufferTextureGetDimensions(expr);
   } else if (isByteAddressBuffer(objectType) ||
              isRWByteAddressBuffer(objectType) ||
@@ -6428,7 +7289,9 @@ SpirvEmitter::doCXXOperatorCallExpr(const CXXOperatorCallExpr *expr,
 
     // For Textures, regular indexing (operator[]) uses slice 0.
     if (isBufferTextureIndexing(expr, &baseExpr, &indexExpr)) {
-      auto *lod = isTexture(baseExpr->getType())
+      auto *lod = (isTexture(baseExpr->getType()) ||
+                   isSampledTexture(baseExpr->getType()) ||
+                   isTextureMS(baseExpr->getType()))
                       ? spvBuilder.getConstantInt(astContext.UnsignedIntTy,
                                                   llvm::APInt(32, 0))
                       : nullptr;
@@ -6456,14 +7319,86 @@ SpirvEmitter::doCXXOperatorCallExpr(const CXXOperatorCallExpr *expr,
       const Expr *indexExpr = nullptr;
       getDescriptorHeapOperands(expr, &baseExpr, &indexExpr);
 
-      const Expr *parentExpr = cast<CastExpr>(parentMap->getParent(expr));
+      // The heap index must be immediately consumed by a front-end-inserted
+      // implicit cast to a concrete resource type. If the parent is missing
+      // or is not a cast (result discarded or no target type), the resource
+      // type is indeterminate.
+      const auto *parentExpr =
+          dyn_cast_or_null<CastExpr>(parentMap->getParent(expr));
+      if (!parentExpr) {
+        emitError("ResourceDescriptorHeap/SamplerDescriptorHeap indexing must "
+                  "be used as a resource",
+                  expr->getExprLoc());
+        return nullptr;
+      }
       QualType resourceType = parentExpr->getType();
-      const auto *declRefExpr = dyn_cast<DeclRefExpr>(baseExpr->IgnoreCasts());
-      auto *decl = cast<VarDecl>(declRefExpr->getDecl());
-      auto *var = declIdMapper.createResourceHeap(decl, resourceType);
+      // The heap object is always a direct DeclRefExpr to the builtin heap
+      // VarDecl; sema rejects any other form.
+      const auto *decl =
+          cast<VarDecl>(cast<DeclRefExpr>(baseExpr->IgnoreCasts())->getDecl());
+      SpirvVariableLike *var =
+          declIdMapper.createResourceHeap(decl, resourceType);
 
-      auto *index = doExpr(indexExpr);
-      auto *accessChainPtr = spvBuilder.createAccessChain(
+      if (hlsl::HasHLSLGloballyCoherent(resourceType))
+        spvBuilder.decorateCoherent(var, baseExpr->getExprLoc());
+      SpirvInstruction *index = doExpr(indexExpr);
+
+      if (spirvOptions.useDescriptorHeap) {
+        needsLegalization = true;
+
+        if (isAppendStructuredBuffer(resourceType) ||
+            isConsumeStructuredBuffer(resourceType)) {
+          emitError("append/consume structured buffers are not supported with "
+                    "SPV_EXT_descriptor_heap",
+                    expr->getExprLoc());
+          return nullptr;
+        }
+
+        // The stride was decided without an acceleration structure term (not a
+        // ray-tracing stage, no ray extension listed). Reject the load: the
+        // heap would be indexed with a stride that may be too narrow.
+        if (isRaytracingAccelerationStructure(resourceType) &&
+            !spvBuilder.resourceHeapStrideIncludesAccelStruct()) {
+          emitError("acceleration structure loaded from ResourceDescriptorHeap "
+                    "requires the resource heap stride to account for "
+                    "acceleration structure descriptors; compile with "
+                    "-fspv-extension=SPV_KHR_ray_tracing or "
+                    "-fspv-extension=SPV_KHR_ray_query",
+                    expr->getExprLoc());
+          return nullptr;
+        }
+
+        if (isAKindOfStructuredOrByteBuffer(resourceType) ||
+            isConstantTextureBuffer(resourceType))
+          return emitDescriptorHeapBufferAccess(resourceType, var, index, expr,
+                                                baseExpr, indexExpr);
+
+        const UntypedPointerKHRType *untypedUniformConstantType =
+            spvContext.getUntypedPointerKHRType(
+                spv::StorageClass::UniformConstant);
+        LowerTypeVisitor lowerTypeVisitor(astContext, spvContext, spirvOptions,
+                                          spvBuilder);
+        const SpirvType *handleType =
+            lowerTypeVisitor.lowerType(resourceType, SpirvLayoutRule::Void,
+                                       llvm::None, baseExpr->getExprLoc());
+        const SpirvType *arrayType =
+            getDescriptorHeapRuntimeArrayType(handleType);
+        SpirvUntypedAccessChainKHR *untypedAccessChainPtr =
+            spvBuilder.createUntypedAccessChainKHR(untypedUniformConstantType,
+                                                   arrayType, var, index,
+                                                   baseExpr->getExprLoc());
+        if (isRasterizerOrderedView(resourceType))
+          spvBuilder.addExecutionMode(entryFunction,
+                                      declIdMapper.getInterlockExecutionMode(),
+                                      {}, baseExpr->getExprLoc());
+        descriptorHeapImageAccesses[expr] = {
+            untypedAccessChainPtr, handleType, arrayType, var, index,
+            indexExpr->getType()};
+        return spvBuilder.createLoad(resourceType, untypedAccessChainPtr,
+                                     baseExpr->getExprLoc(), range);
+      }
+
+      SpirvInstruction *accessChainPtr = spvBuilder.createAccessChain(
           resourceType, var, index, baseExpr->getExprLoc(), range);
 
       if (!isAKindOfStructuredOrByteBuffer(resourceType) &&
@@ -7727,7 +8662,8 @@ bool SpirvEmitter::isTextureMipsSampleIndexing(const CXXOperatorCallExpr *expr,
 
   const Expr *object = memberExpr->getBase();
   const auto objectType = object->getType();
-  if (!isTexture(objectType))
+  if (!isTexture(objectType) && !isRWTexture(objectType) &&
+      !isSampledTexture(objectType))
     return false;
 
   if (base)
@@ -7751,7 +8687,7 @@ bool SpirvEmitter::isBufferTextureIndexing(const CXXOperatorCallExpr *indexExpr,
   const Expr *object = indexExpr->getArg(0);
   const auto objectType = object->getType();
   if (isBuffer(objectType) || isRWBuffer(objectType) || isTexture(objectType) ||
-      isRWTexture(objectType)) {
+      isRWTexture(objectType) || isSampledTexture(objectType)) {
     if (base)
       *base = object;
     if (index)
@@ -7761,7 +8697,7 @@ bool SpirvEmitter::isBufferTextureIndexing(const CXXOperatorCallExpr *indexExpr,
   return false;
 }
 
-bool SpirvEmitter::isDescriptorHeap(const Expr *expr) {
+bool SpirvEmitter::isDescriptorHeap(const Expr *expr) const {
   const CXXOperatorCallExpr *operatorExpr = dyn_cast<CXXOperatorCallExpr>(expr);
   if (!operatorExpr)
     return false;
@@ -7774,6 +8710,236 @@ bool SpirvEmitter::isDescriptorHeap(const Expr *expr) {
   const auto objectType = object->getType();
   return isResourceDescriptorHeap(objectType) ||
          isSamplerDescriptorHeap(objectType);
+}
+
+bool SpirvEmitter::diagnoseChainedDescriptorHeapAssignment(
+    const BinaryOperator *expr) {
+  const QualType lhsType = expr->getLHS()->getType();
+  if (!isRWTexture(lhsType) && !isRWBuffer(lhsType) &&
+      !isConstantTextureBuffer(lhsType) &&
+      !isAKindOfStructuredOrByteBuffer(lhsType))
+    return false;
+
+  // Peel through any nesting (a = b = c = X;) to the innermost value; a
+  // chained assignment's value is its RHS, all the way down. Not a chain at
+  // all (the common case) is left untouched: that path is already handled
+  // correctly below.
+  const Expr *value = expr->getRHS()->IgnoreParenCasts();
+  bool sawChain = false;
+  while (const auto *nested = dyn_cast<BinaryOperator>(value)) {
+    if (nested->getOpcode() != BO_Assign)
+      break;
+    sawChain = true;
+    value = nested->getRHS()->IgnoreParenCasts();
+  }
+  if (!sawChain || !isHeapSourcedValue(value))
+    return false;
+
+  emitError("assigning a heap-sourced value through a chained assignment is "
+            "not supported; assign to each variable in a separate statement",
+            expr->getExprLoc());
+  return true;
+}
+
+bool SpirvEmitter::isHeapSourcedValue(const Expr *expr) const {
+  if (isDescriptorHeap(expr->IgnoreParenCasts()))
+    return true;
+  const auto *var = dyn_cast_or_null<VarDecl>(getReferencedDef(expr));
+  if (!var)
+    return false;
+  return descriptorHeapImageAliasVars.count(var) ||
+         descriptorHeapBufferAliasVars.count(var);
+}
+
+bool SpirvEmitter::isExprStaticallyHeapSourcedImage(
+    const Expr *expr, llvm::SmallPtrSetImpl<const VarDecl *> &visiting) const {
+  // IgnoreImplicit strips ExprWithCleanups (added for a static local's
+  // exactly-once-init), MaterializeTemporaryExpr, and CXXBindTemporaryExpr,
+  // which IgnoreParenCasts alone leaves in place.
+  expr = expr->IgnoreImplicit()->IgnoreParenCasts();
+  if (isDescriptorHeap(expr))
+    return true;
+  // expr may itself be a call to another function that returns a
+  // heap-sourced image, e.g. `return makeHeapImage();`.
+  if (const auto *call = dyn_cast<CallExpr>(expr)) {
+    if (const FunctionDecl *fn = call->getDirectCallee())
+      return functionReturnsHeapSourcedImage(fn);
+    return false;
+  }
+  const auto *declRefExpr = dyn_cast<DeclRefExpr>(expr);
+  const auto *var =
+      declRefExpr ? dyn_cast<VarDecl>(declRefExpr->getDecl()) : nullptr;
+  if (!var || !visiting.insert(var).second)
+    return false;
+  // var may itself be a parameter that forwards a heap-sourced argument from
+  // its caller(s), ie: forward(RWTexture2D<uint> t) { atomicHelper(t); }
+  // called with a heap image. A param has no init/ assignment of its own to
+  // find below; only paramReceivesHeapSourcedArg can see the value it was
+  // called with.
+  if (const auto *param = dyn_cast<ParmVarDecl>(var))
+    if (paramReceivesHeapSourcedArg(param))
+      return true;
+  if (var->getInit() &&
+      isExprStaticallyHeapSourcedImage(var->getInit(), visiting))
+    return true;
+  // var may also become heap-sourced through a later assignment rather than
+  // its initializer, e.g. `RWTexture2D<uint> t; t =
+  // ResourceDescriptorHeap[i];`.
+  return anyAssignmentToVarSatisfies(var, [this, &visiting](const Expr *rhs) {
+    return isExprStaticallyHeapSourcedImage(rhs, visiting);
+  });
+}
+
+bool SpirvEmitter::anyAssignmentToVarSatisfies(
+    const VarDecl *var, llvm::function_ref<bool(const Expr *)> pred) const {
+  const auto *fn =
+      dyn_cast_or_null<FunctionDecl>(var->getParentFunctionOrMethod());
+  if (!fn || !fn->getBody())
+    return false;
+  llvm::SmallVector<const Stmt *, 16> worklist{fn->getBody()};
+  while (!worklist.empty()) {
+    const Stmt *s = worklist.pop_back_val();
+    if (!s)
+      continue;
+    if (const auto *assign = dyn_cast<BinaryOperator>(s)) {
+      if (assign->getOpcode() == BO_Assign) {
+        const auto *lhsRef =
+            dyn_cast<DeclRefExpr>(assign->getLHS()->IgnoreParenCasts());
+        if (lhsRef && lhsRef->getDecl() == var && pred(assign->getRHS()))
+          return true;
+      }
+    }
+    for (const Stmt *child : s->children())
+      worklist.push_back(child);
+  }
+  return false;
+}
+
+bool SpirvEmitter::functionReturnsHeapSourcedImage(
+    const FunctionDecl *fn) const {
+  fn = fn->getCanonicalDecl();
+  auto cached = descriptorHeapImageReturnCache.find(fn);
+  if (cached != descriptorHeapImageReturnCache.end())
+    return cached->second;
+
+  // Seed the cache with false before recursing, so a function that calls
+  // itself directly or indirectly (via the CallExpr case in
+  // isExprStaticallyHeapSourcedImage) does not re-enter this scan. Write via
+  // a local and a second map lookup, rather than holding a reference across
+  // the scan: the recursive calls below insert other FunctionDecls into the
+  // same DenseMap, which can resize and invalidate any reference held into
+  // it.
+  descriptorHeapImageReturnCache[fn] = false;
+
+  bool result = false;
+  if (const Stmt *body = fn->getBody()) {
+    llvm::SmallVector<const Stmt *, 16> worklist{body};
+    while (!worklist.empty()) {
+      const Stmt *s = worklist.pop_back_val();
+      if (!s)
+        continue;
+      if (const auto *ret = dyn_cast<ReturnStmt>(s)) {
+        const Expr *retVal = ret->getRetValue();
+        llvm::SmallPtrSet<const VarDecl *, 4> visiting;
+        if (retVal && isExprStaticallyHeapSourcedImage(retVal, visiting)) {
+          result = true;
+          break;
+        }
+        continue;
+      }
+      for (const Stmt *child : s->children())
+        worklist.push_back(child);
+    }
+  }
+  descriptorHeapImageReturnCache[fn] = result;
+  return result;
+}
+
+bool SpirvEmitter::paramReceivesHeapSourcedArg(const ParmVarDecl *param) const {
+  auto cached = descriptorHeapImageParamLossCache.find(param);
+  if (cached != descriptorHeapImageParamLossCache.end())
+    return cached->second;
+  // Seed with false before scanning; see functionReturnsHeapSourcedImage for
+  // why this is a local/second-lookup write rather than live reference.
+  descriptorHeapImageParamLossCache[param] = false;
+
+  bool result = false;
+  const auto *owner = dyn_cast_or_null<FunctionDecl>(param->getDeclContext());
+  if (owner) {
+    owner = owner->getCanonicalDecl();
+    const unsigned paramIndex = param->getFunctionScopeIndex();
+    // No call graph is available, so finding param's callers means walking
+    // every function body in the TU for a CallExpr targeting owner.
+    // Shallow scan of TU decls, dont visit methods on user-defined types.
+    for (const Decl *d : astContext.getTranslationUnitDecl()->decls()) {
+      const auto *caller = dyn_cast<FunctionDecl>(d);
+      if (!caller || !caller->getBody())
+        continue;
+      llvm::SmallVector<const Stmt *, 16> worklist{caller->getBody()};
+      while (!worklist.empty()) {
+        const Stmt *s = worklist.pop_back_val();
+        if (!s)
+          continue;
+        if (const auto *call = dyn_cast<CallExpr>(s)) {
+          const FunctionDecl *callee = call->getDirectCallee();
+          if (callee && callee->getCanonicalDecl() == owner &&
+              paramIndex < call->getNumArgs()) {
+            llvm::SmallPtrSet<const VarDecl *, 4> visiting;
+            if (isExprStaticallyHeapSourcedImage(call->getArg(paramIndex),
+                                                 visiting)) {
+              result = true;
+              break;
+            }
+          }
+        }
+        for (const Stmt *child : s->children())
+          worklist.push_back(child);
+      }
+      if (result)
+        break;
+    }
+  }
+  descriptorHeapImageParamLossCache[param] = result;
+  return result;
+}
+
+bool SpirvEmitter::isDescriptorHeapImageBoundaryLoss(const Expr *expr) const {
+  const Expr *e = expr->IgnoreParenCasts();
+
+  // expr may be a call evaluated directly (e.g. InterlockedAdd(f(x)[i],
+  // ...)), or a local (transitively) initialized or reassigned from one; a
+  // call's return crosses the same boundary either way. This is a pure AST
+  // scan (functionReturnsHeapSourcedImage), not a lookup into state recorded
+  // while emitting the callee: SpirvEmitter drains a work queue seeded by
+  // the entry point (see HandleTranslationUnit), so a callee can be emitted
+  // after its caller. A local sourced directly from a heap subscript
+  // instead, with no call involved, is NOT a loss: no boundary was crossed,
+  // so descriptorHeapImageAliasVars, populated by that same-function
+  // declaration or assignment, already has what's needed.
+  auto crossesThroughCall = [this](const Expr *x) {
+    if (const auto *call = dyn_cast<CallExpr>(x->IgnoreParenCasts()))
+      if (const FunctionDecl *fn = call->getDirectCallee())
+        return functionReturnsHeapSourcedImage(fn);
+    return false;
+  };
+  if (crossesThroughCall(e))
+    return true;
+
+  const auto *var = dyn_cast_or_null<VarDecl>(getReferencedDef(e));
+  if (!var)
+    return false;
+  if (const auto *param = dyn_cast<ParmVarDecl>(var))
+    return paramReceivesHeapSourcedArg(param);
+  // doVarDecl only tracks ordinary function-local vars, so a global or
+  // static-local never gets a descriptorHeapImageAliasVars entry, even when
+  // heap-sourced directly (no call boundary crossed).
+  if (!var->hasLocalStorage()) {
+    llvm::SmallPtrSet<const VarDecl *, 4> visiting;
+    return isExprStaticallyHeapSourcedImage(e, visiting);
+  }
+  if (var->getInit() && crossesThroughCall(var->getInit()))
+    return true;
+  return anyAssignmentToVarSatisfies(var, crossesThroughCall);
 }
 
 void SpirvEmitter::getDescriptorHeapOperands(const Expr *expr,
@@ -7862,7 +9028,10 @@ SpirvInstruction *SpirvEmitter::createVectorSplat(const Expr *scalarExpr,
   // Should find a more meaningful one.
   if (auto *constVal = dyn_cast<SpirvConstant>(scalarVal)) {
     llvm::SmallVector<SpirvConstant *, 4> elements(size_t(size), constVal);
-    const bool isSpecConst = constVal->getopcode() == spv::Op::OpSpecConstant;
+    const bool isSpecConst =
+        constVal->getopcode() == spv::Op::OpSpecConstant ||
+        constVal->getopcode() == spv::Op::OpSpecConstantFalse ||
+        constVal->getopcode() == spv::Op::OpSpecConstantTrue;
     auto *value =
         spvBuilder.getConstantComposite(vecType, elements, isSpecConst);
     if (!value)
@@ -8217,11 +9386,20 @@ SpirvInstruction *SpirvEmitter::tryToAssignToRWBufferRWTexture(
     const Expr *lhs, SpirvInstruction *rhs, SourceRange range) {
   const Expr *baseExpr = nullptr;
   const Expr *indexExpr = nullptr;
+  const Expr *sampleExpr = nullptr;
   const auto lhsExpr = dyn_cast<CXXOperatorCallExpr>(lhs);
-  if (isBufferTextureIndexing(lhsExpr, &baseExpr, &indexExpr)) {
+  if (isTextureMipsSampleIndexing(lhsExpr, &baseExpr, &indexExpr,
+                                  &sampleExpr) ||
+      isBufferTextureIndexing(lhsExpr, &baseExpr, &indexExpr)) {
     auto *loc = doExpr(indexExpr, range);
     const QualType imageType = baseExpr->getType();
     auto *baseInfo = doExpr(baseExpr, range);
+    auto *sample =
+        sampleExpr ? doExpr(sampleExpr, range)
+                   : (isTextureMS(imageType)
+                          ? spvBuilder.getConstantInt(astContext.UnsignedIntTy,
+                                                      llvm::APInt(32, 0))
+                          : nullptr);
 
     const bool rasterizerOrder = isRasterizerOrderedView(imageType);
     if (rasterizerOrder) {
@@ -8234,8 +9412,8 @@ SpirvInstruction *SpirvEmitter::tryToAssignToRWBufferRWTexture(
     if (baseInfo->isLValue())
       image = spvBuilder.createLoad(imageType, baseInfo, baseExpr->getExprLoc(),
                                     range);
-    spvBuilder.createImageWrite(imageType, image, loc, rhs, lhs->getExprLoc(),
-                                range);
+    spvBuilder.createImageWrite(imageType, image, loc, rhs, sample,
+                                lhs->getExprLoc(), range);
 
     if (rasterizerOrder) {
       spvBuilder.createEndInvocationInterlockEXT(baseExpr->getExprLoc(), range);
@@ -8648,6 +9826,20 @@ void SpirvEmitter::createSpecConstant(const VarDecl *varDecl) {
 
   specConstant->setDebugName(varDecl->getName());
   declIdMapper.registerSpecConstant(varDecl, specConstant);
+}
+
+const SpirvType *
+SpirvEmitter::getDescriptorHeapRuntimeArrayType(const SpirvType *elemType) {
+  // Descriptor sizes are defined by the client API, so the stride is an
+  // ArrayStrideIdEXT operand rather than a literal. The sampler heap holds one
+  // descriptor type. The resource heap is a flat array in which any resource
+  // descriptor may sit at any slot, so all its runtime arrays share one stride
+  // (see SpirvBuilder::getResourceHeapArrayStride) instead of the stride of the
+  // accessed type.
+  SpirvInstruction *strideId = isa<SamplerType>(elemType)
+                                   ? spvBuilder.getSamplerHeapArrayStride()
+                                   : spvBuilder.getResourceHeapArrayStride();
+  return spvContext.getRuntimeArrayType(elemType, llvm::None, strideId);
 }
 
 SpirvInstruction *
@@ -9568,7 +10760,7 @@ SpirvEmitter::processIntrinsicCallExpr(const CallExpr *callExpr) {
     retVal = processWaveQuadAnyAll(callExpr, hlslOpcode);
     break;
   case hlsl::IntrinsicOp::IOP_abort:
-  case hlsl::IntrinsicOp::IOP_DxIsDebuggerPresent:
+  case hlsl::IntrinsicOp::IOP_DxIsDebuggingEnabled:
   case hlsl::IntrinsicOp::IOP_GetRenderTargetSampleCount:
   case hlsl::IntrinsicOp::IOP_GetRenderTargetSamplePosition: {
     emitError("no equivalent for %0 intrinsic function in Vulkan", srcLoc)
@@ -10349,18 +11541,61 @@ SpirvEmitter::processIntrinsicInterlockedMethod(const CallExpr *expr,
           return nullptr;
         }
       }
-      auto *baseInstr = doExpr(base);
-      if (baseInstr->isRValue()) {
-        // OpImageTexelPointer's Image argument must have a type of
-        // OpTypePointer with Type OpTypeImage. Need to create a temporary
-        // variable if the baseId is an rvalue.
-        baseInstr =
-            createTemporaryVar(base->getType(), getAstTypeName(base->getType()),
-                               baseInstr, base->getExprLoc());
-      }
       auto *coordInstr = doExpr(index);
-      ptr = spvBuilder.createImageTexelPointer(baseType, baseInstr, coordInstr,
-                                               zero, srcLoc);
+
+      // An atomic on a heap image needs its heap slot. That slot doesn't
+      // survive a function call, and is never recorded at all for a global
+      // or static-local var. Without this check, the fallback below emits
+      // OpImageTexelPointer on a Private- or Function-class copy, failing
+      // VUID-StandaloneSpirv-OpTypeImage-06924 with no diagnostic. Traced to
+      // these specific causes, not storage class, since bound images in
+      // locals/params are Function-class too and legalize fine.
+      // TODO(#8784): cross-function heap image propagation; once the slot
+      // can cross the boundary, remove this check and its tracker.
+      if (spirvOptions.useDescriptorHeap &&
+          isDescriptorHeapImageBoundaryLoss(base)) {
+        emitError(
+            "interlocked operation on a heap-backed RWTexture must read the "
+            "descriptor directly at this call site; it cannot be passed "
+            "through a function call, returned from one, or declared as a "
+            "global or static-local variable",
+            dest->getExprLoc());
+        return nullptr;
+      }
+
+      if (spirvOptions.useDescriptorHeap) {
+        const Expr *heapBase = base->IgnoreParenCasts();
+        auto access = descriptorHeapImageAccesses.find(heapBase);
+        if (access == descriptorHeapImageAccesses.end() &&
+            isDescriptorHeap(heapBase)) {
+          (void)doExpr(heapBase);
+          access = descriptorHeapImageAccesses.find(heapBase);
+        }
+        if (access != descriptorHeapImageAccesses.end()) {
+          ptr = spvBuilder.createUntypedImageTexelPointerEXT(
+              baseType, access->second.imageType, access->second.accessChain,
+              coordInstr, zero, srcLoc);
+          ptr->setStorageClass(spv::StorageClass::Image);
+        } else if (const auto *decl =
+                       dyn_cast_or_null<VarDecl>(getReferencedDef(base))) {
+          ptr = emitDescriptorHeapImageTexelPointer(decl, coordInstr, zero,
+                                                    baseType, srcLoc);
+        }
+      }
+
+      if (!ptr) {
+        SpirvInstruction *baseInstr = doExpr(base);
+        if (baseInstr->isRValue()) {
+          // OpImageTexelPointer's Image argument must have a type of
+          // OpTypePointer with Type OpTypeImage. Need to create a temporary
+          // variable if the baseId is an rvalue.
+          baseInstr = createTemporaryVar(base->getType(),
+                                         getAstTypeName(base->getType()),
+                                         baseInstr, base->getExprLoc());
+        }
+        ptr = spvBuilder.createImageTexelPointer(baseType, baseInstr,
+                                                 coordInstr, zero, srcLoc);
+      }
     }
   }
   if (!ptr) {
@@ -11570,7 +12805,6 @@ SpirvInstruction *SpirvEmitter::processIntrinsicExtractRecordStruct(
   QualType objType = obj->getType();
   unsigned n = callExpr->getNumArgs();
   assert(hlsl::IsHLSLNodeType(objType));
-  assert(n == 0 || n == 1 && hlsl::IsHLSLNodeRecordArrayType(objType));
 
   QualType recordType = hlsl::GetHLSLNodeIOResultType(astContext, objType);
   SpirvInstruction *res = doExpr(obj);
@@ -14572,11 +15806,13 @@ bool SpirvEmitter::emitEntryFunctionWrapperForRayTracing(
     const auto varInfo =
         declIdMapper.getDeclEvalInfo(varDecl, varDecl->getLocation());
     if (const auto *init = varDecl->getInit()) {
+      parentMap = std::make_unique<ParentMap>(const_cast<Expr *>(init));
       storeValue(varInfo, loadIfGLValue(init), varDecl->getType(),
                  init->getLocStart());
 
       // Update counter variable associated with global variables
       tryToAssignCounterVar(varDecl, init);
+      parentMap.reset(nullptr);
     }
     // If not explicitly initialized, initialize with their zero values if not
     // resource objects
@@ -16003,9 +17239,22 @@ SpirvInstruction *SpirvEmitter::processRawBufferLoad(const CallExpr *callExpr) {
     return nullptr;
   }
 
-  uint32_t alignment = callExpr->getNumArgs() == 1
-                           ? 4
-                           : getRawBufferAlignment(callExpr->getArg(1));
+  uint32_t alignment = 0;
+  if (callExpr->getNumArgs() == 1) {
+    // Compute the required scalar alignment from the loaded type.
+    // Per the Vulkan spec, PhysicalStorageBuffer alignment must be at least the
+    // largest scalar alignment within the type, this matches scalar layout
+    // rules. See:
+    // https://docs.vulkan.org/guide/latest/buffer_device_address_alignment.html
+    AlignmentSizeCalculator alignmentCalc(astContext, spirvOptions);
+    uint32_t stride = 0;
+    QualType bufferType = callExpr->getCallReturnType(astContext);
+    std::tie(alignment, std::ignore) =
+        alignmentCalc.getAlignmentAndSize(bufferType, SpirvLayoutRule::Scalar,
+                                          /*isRowMajor*/ llvm::None, &stride);
+  } else {
+    alignment = getRawBufferAlignment(callExpr->getArg(1));
+  }
   if (alignment == 0)
     return nullptr;
 
@@ -16106,9 +17355,22 @@ SpirvEmitter::processRawBufferStore(const CallExpr *callExpr) {
     return nullptr;
   }
 
-  uint32_t alignment = callExpr->getNumArgs() == 2
-                           ? 4
-                           : getRawBufferAlignment(callExpr->getArg(2));
+  uint32_t alignment = 0;
+  if (callExpr->getNumArgs() == 2) {
+    // Compute the required scalar alignment from the stored type.
+    // Per the Vulkan spec, PhysicalStorageBuffer alignment must be at least the
+    // largest scalar alignment within the type, this matches scalar layout
+    // rules. See:
+    // https://docs.vulkan.org/guide/latest/buffer_device_address_alignment.html
+    QualType bufferType = callExpr->getArg(1)->getType();
+    AlignmentSizeCalculator alignmentCalc(astContext, spirvOptions);
+    uint32_t stride = 0;
+    std::tie(alignment, std::ignore) =
+        alignmentCalc.getAlignmentAndSize(bufferType, SpirvLayoutRule::Scalar,
+                                          /*isRowMajor*/ llvm::None, &stride);
+  } else {
+    alignment = getRawBufferAlignment(callExpr->getArg(2));
+  }
   if (alignment == 0)
     return nullptr;
 
@@ -16554,7 +17816,8 @@ SpirvEmitter::doUnaryExprOrTypeTraitExpr(const UnaryExprOrTypeTraitExpr *expr) {
 }
 
 std::vector<SpirvInstruction *>
-SpirvEmitter::decomposeToScalars(SpirvInstruction *inst) {
+SpirvEmitter::decomposeToScalars(SpirvInstruction *inst,
+                                 bool includeMergedBitfields) {
   QualType elementType;
   uint32_t elementCount = 0;
   uint32_t numOfRows = 0;
@@ -16599,7 +17862,8 @@ SpirvEmitter::decomposeToScalars(SpirvInstruction *inst) {
       auto *element = spvBuilder.createCompositeExtract(
           elementType, inst, {i}, inst->getSourceLocation());
       element->setLayoutRule(inst->getLayoutRule());
-      auto decomposedElement = decomposeToScalars(element);
+      auto decomposedElement =
+          decomposeToScalars(element, includeMergedBitfields);
 
       // See how we can improve the performance by avoiding this copy.
       result.insert(result.end(), decomposedElement.begin(),
@@ -16619,20 +17883,22 @@ SpirvEmitter::decomposeToScalars(SpirvInstruction *inst) {
 
     forEachSpirvField(
         recordType, dyn_cast<StructType>(type),
-        [this, inst, &result](size_t spirvFieldIndex, const QualType &fieldType,
-                              const StructType::FieldInfo &fieldInfo) {
+        [this, inst, &result, includeMergedBitfields](
+            size_t spirvFieldIndex, const QualType &fieldType,
+            const StructType::FieldInfo &fieldInfo) {
           auto *field = spvBuilder.createCompositeExtract(
               fieldType, inst, {fieldInfo.fieldIndex},
               inst->getSourceLocation());
           field->setLayoutRule(inst->getLayoutRule());
-          auto decomposedField = decomposeToScalars(field);
+          auto decomposedField =
+              decomposeToScalars(field, includeMergedBitfields);
 
           // See how we can improve the performance by avoiding this copy.
           result.insert(result.end(), decomposedField.begin(),
                         decomposedField.end());
           return true;
         },
-        true);
+        includeMergedBitfields);
     return result;
   }
 

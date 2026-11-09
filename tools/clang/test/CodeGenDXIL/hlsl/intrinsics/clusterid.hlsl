@@ -5,26 +5,26 @@
 
 // Test ClusterID intrinsics for SM 6.10
 
-// AST: `-CXXMethodDecl {{.*}} used GetClusterID 'unsigned int ()' extern
+// AST: `-CXXMethodDecl {{.*}} used GetClusterID 'unsigned int () const' extern
 // AST-NEXT: {{.*}}|-TemplateArgument type 'unsigned int'
-// AST-NEXT: {{.*}}|-HLSLIntrinsicAttr {{.*}} Implicit "op" "" 400
+// AST-NEXT: {{.*}}|-HLSLIntrinsicAttr {{.*}} Implicit "op" "" 396
 // AST-NEXT: {{.*}}|-ConstAttr {{.*}} Implicit
 // AST-NEXT: {{.*}}`-AvailabilityAttr {{.*}} Implicit  6.10 0 0 ""
 
-// AST: `-CXXMethodDecl {{.*}} used CandidateClusterID 'unsigned int ()' extern
+// AST: `-CXXMethodDecl {{.*}} used CandidateClusterID 'unsigned int () const' extern
 // AST-NEXT: {{.*}}|-TemplateArgument type 'unsigned int'
-// AST-NEXT: {{.*}}|-HLSLIntrinsicAttr {{.*}} Implicit "op" "" 398
+// AST-NEXT: {{.*}}|-HLSLIntrinsicAttr {{.*}} Implicit "op" "" 394
 // AST-NEXT: {{.*}}|-PureAttr {{.*}} Implicit
 // AST-NEXT: {{.*}}`-AvailabilityAttr {{.*}} Implicit  6.10 0 0 ""
 
-// AST: `-CXXMethodDecl {{.*}} used CommittedClusterID 'unsigned int ()' extern
+// AST: `-CXXMethodDecl {{.*}} used CommittedClusterID 'unsigned int () const' extern
 // AST-NEXT: {{.*}}|-TemplateArgument type 'unsigned int'
-// AST-NEXT: {{.*}}|-HLSLIntrinsicAttr {{.*}} Implicit "op" "" 399
+// AST-NEXT: {{.*}}|-HLSLIntrinsicAttr {{.*}} Implicit "op" "" 395
 // AST-NEXT: {{.*}}|-PureAttr {{.*}} Implicit
 // AST-NEXT: {{.*}}`-AvailabilityAttr {{.*}} Implicit  6.10 0 0 ""
 
 // AST: -FunctionDecl {{.*}} implicit used ClusterID 'unsigned int ()' extern
-// AST-NEXT: {{.*}}|-HLSLIntrinsicAttr {{.*}} Implicit "op" "" 397
+// AST-NEXT: {{.*}}|-HLSLIntrinsicAttr {{.*}} Implicit "op" "" 393
 // AST-NEXT: {{.*}}|-ConstAttr {{.*}} Implicit
 // AST-NEXT: {{.*}}|-AvailabilityAttr {{.*}} Implicit  6.10 0 0 ""
 // AST-NEXT: {{.*}}`-HLSLBuiltinCallAttr {{.*}} Implicit
@@ -37,11 +37,11 @@ struct [raypayload] Payload {
 
 // Global ClusterID intrinsic
 // CHECK-LABEL: define void @{{.*}}test_cluster_id{{.*}}(
-// CHECK: call i32 @dx.op.clusterID(i32 -2147483645)
+// CHECK: call i32 @dx.op.clusterID(i32 314)
 // CHECK: call void @dx.op.rawBufferStore.i32
 
 // FCGL-LABEL: define void @{{.*}}test_cluster_id{{.*}}(
-// FCGL: call i32 @"dx.hl.op.rn.i32 (i32)"(i32 397)
+// FCGL: call i32 @"dx.hl.op.rn.i32 (i32)"(i32 393)
 [shader("closesthit")]
 void test_cluster_id(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) {
   uint cid = ClusterID();
@@ -50,11 +50,11 @@ void test_cluster_id(inout Payload payload, in BuiltInTriangleIntersectionAttrib
 
 // RayQuery CandidateClusterID
 // CHECK-LABEL: define void @{{.*}}test_rayquery_candidate_cluster_id{{.*}}(
-// CHECK: call i32 @dx.op.rayQuery_StateScalar.i32(i32 -2147483644
+// CHECK: call i32 @dx.op.rayQuery_StateScalar.i32(i32 315
 // CHECK: call void @dx.op.rawBufferStore.i32
 
 // FCGL-LABEL: define void @{{.*}}test_rayquery_candidate_cluster_id{{.*}}(
-// FCGL: call i32 @"dx.hl.op.ro.i32 (i32, %{{.*}}"(i32 398
+// FCGL: call i32 @"dx.hl.op.ro.i32 (i32, %{{.*}}"(i32 394
 [shader("raygeneration")]
 void test_rayquery_candidate_cluster_id() {
   RayQuery<RAY_FLAG_NONE> rq;
@@ -73,11 +73,11 @@ void test_rayquery_candidate_cluster_id() {
 
 // RayQuery CommittedClusterID
 // CHECK-LABEL: define void @{{.*}}test_rayquery_committed_cluster_id{{.*}}(
-// CHECK: call i32 @dx.op.rayQuery_StateScalar.i32(i32 -2147483643
+// CHECK: call i32 @dx.op.rayQuery_StateScalar.i32(i32 316
 // CHECK: call void @dx.op.rawBufferStore.i32
 
 // FCGL-LABEL: define void @{{.*}}test_rayquery_committed_cluster_id{{.*}}(
-// FCGL: call i32 @"dx.hl.op.ro.i32 (i32, %{{.*}}"(i32 399
+// FCGL: call i32 @"dx.hl.op.ro.i32 (i32, %{{.*}}"(i32 395
 [shader("raygeneration")]
 void test_rayquery_committed_cluster_id() {
   RayQuery<RAY_FLAG_NONE> rq;
@@ -95,11 +95,11 @@ void test_rayquery_committed_cluster_id() {
 
 // HitObject GetClusterID
 // CHECK-LABEL: define void @{{.*}}test_hitobject_cluster_id{{.*}}(
-// CHECK: call i32 @dx.op.hitObject_StateScalar.i32(i32 -2147483642
+// CHECK: call i32 @dx.op.hitObject_StateScalar.i32(i32 317
 // CHECK: call void @dx.op.rawBufferStore.i32
 
 // FCGL-LABEL: define void @{{.*}}test_hitobject_cluster_id{{.*}}(
-// FCGL: call i32 @"dx.hl.op.rn.i32 (i32, %dx.types.HitObject{{.*}}"(i32 400
+// FCGL: call i32 @"dx.hl.op.rn.i32 (i32, %dx.types.HitObject{{.*}}"(i32 396
 [shader("raygeneration")]
 void test_hitobject_cluster_id() {
   dx::HitObject ho = dx::HitObject::MakeNop();

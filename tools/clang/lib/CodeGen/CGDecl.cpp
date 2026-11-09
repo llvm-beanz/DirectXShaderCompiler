@@ -20,6 +20,7 @@
 #include "clang/AST/CharUnits.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclObjC.h"
+#include "clang/AST/HlslTypes.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/CodeGen/CGFunctionInfo.h"
@@ -1771,9 +1772,10 @@ void CodeGenFunction::EmitParmDecl(const VarDecl &D, llvm::Value *Arg,
       if (RD && RD->hasNonTrivialDestructor())
         pushDestroy(QualType::DK_cxx_destructor, DeclPtr, Ty);
     }
-  } /*else {
+  } else {
     // HLSL Change Starts
-    if (getLangOpts().HLSL && Arg->getType()->isPointerTy()) {
+    if (getLangOpts().HLSL && Arg->getType()->isPointerTy() &&
+        !hlsl::IsStringType(Ty)) {
       // HLSL doesn't have pointer.
       // Only case pointer type will generated is this pointer for methods.
       // Don't store this pointer, just use the parameter directly.
@@ -1785,7 +1787,7 @@ void CodeGenFunction::EmitParmDecl(const VarDecl &D, llvm::Value *Arg,
       DoStore = false;
       DeclPtr = Arg;
     }
-    // HLSL Change Ends*/
+    // HLSL Change Ends
     else {
       // Otherwise, create a temporary to hold the value.
       llvm::AllocaInst *Alloc =
@@ -1794,7 +1796,7 @@ void CodeGenFunction::EmitParmDecl(const VarDecl &D, llvm::Value *Arg,
       Alloc->setAlignment(Align.getQuantity());
       DeclPtr = Alloc;
       DoStore = true;
-    //}
+    }
   }
 
   LValue lv = MakeAddrLValue(DeclPtr, Ty, Align);

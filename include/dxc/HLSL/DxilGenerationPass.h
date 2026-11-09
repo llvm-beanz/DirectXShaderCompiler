@@ -154,4 +154,7 @@ void initializeDxilModuleInitPass(llvm::PassRegistry &);
 ModulePass *createDXILStringLoweringModulePass();
 void initializeDXILStringLoweringModulePass(llvm::PassRegistry &);
 
+ModulePass *createDxilTrimTargetTypesPass();
+void initializeDxilTrimTargetTypesPass(llvm::PassRegistry &);
+
 } // namespace llvm

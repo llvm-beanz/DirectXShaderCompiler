@@ -13,6 +13,7 @@
 #include "dxc/DXIL/DxilConstants.h"
 #include "dxc/DXIL/DxilInstructions.h"
 #include "dxc/DXIL/DxilModule.h"
+#include "dxc/DXIL/DxilUtil.h"
 #include "dxc/Support/Global.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -2653,39 +2654,38 @@ static const OP::OpCodeProperty CoreOps_OpCodeProps[] = {
      {{0x4e7}},
      {{0xe7}}}, // Overloads: hfwidl<hfwidl
 
-    // Linear Algebra Operations
-    {OC::MatVecMul,
-     "MatVecMul",
-     OCC::MatVecMul,
-     "matVecMul",
-     Attribute::ReadOnly,
-     2,
-     {{0x400}, {0x400}},
-     {{0x63}, {0x63}}}, // Overloads: <hfwi,<hfwi
-    {OC::MatVecMulAdd,
-     "MatVecMulAdd",
-     OCC::MatVecMulAdd,
-     "matVecMulAdd",
-     Attribute::ReadOnly,
-     2,
-     {{0x400}, {0x400}},
-     {{0x63}, {0x63}}}, // Overloads: <hfwi,<hfwi
-    {OC::OuterProductAccumulate,
-     "OuterProductAccumulate",
-     OCC::OuterProductAccumulate,
-     "outerProductAccumulate",
+    {OC::ReservedD0,
+     "ReservedD0",
+     OCC::Reserved,
+     "reserved",
      Attribute::None,
-     2,
-     {{0x400}, {0x400}},
-     {{0x63}, {0x63}}}, // Overloads: <hfwi,<hfwi
-    {OC::VectorAccumulate,
-     "VectorAccumulate",
-     OCC::VectorAccumulate,
-     "vectorAccumulate",
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedD1,
+     "ReservedD1",
+     OCC::Reserved,
+     "reserved",
      Attribute::None,
-     1,
-     {{0x400}},
-     {{0x63}}}, // Overloads: <hfwi
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedD2,
+     "ReservedD2",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedD3,
+     "ReservedD3",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
 
     // Vector reduce to scalar
     {OC::VectorReduceAnd,
@@ -2714,20 +2714,6 @@ static const OP::OpCodeProperty CoreOps_OpCodeProps[] = {
      1,
      {{0x400}},
      {{0x3}}}, // Overloads: <hf
-};
-static_assert(_countof(CoreOps_OpCodeProps) ==
-                  (size_t)DXIL::CoreOps::OpCode::NumOpCodes,
-              "mismatch in opcode count for CoreOps OpCodeProps");
-static const OP::OpCodeProperty ExperimentalOps_OpCodeProps[] = {
-    // No-op
-    {OC::ExperimentalNop,
-     "ExperimentalNop",
-     OCC::Nop,
-     "nop",
-     Attribute::ReadNone,
-     0,
-     {},
-     {}}, // Overloads: v
 
     // Group Wave Ops
     {OC::GetGroupWaveIndex,
@@ -2824,183 +2810,174 @@ static const OP::OpCodeProperty ExperimentalOps_OpCodeProps[] = {
      {{0x0}}}, // Overloads: f
 
     // Linear Algebra Operations
-    {OC::CreateMatrix,
-     "CreateMatrix",
-     OCC::CreateMatrix,
-     "createMatrix",
+    {OC::LinAlgMatrixMultiplyAccumulate,
+     "LinAlgMatrixMultiplyAccumulate",
+     OCC::LinAlgMatrixMultiplyAccumulate,
+     "linAlgMatrixMultiplyAccumulate",
      Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::FillMatrix,
-     "FillMatrix",
-     OCC::FillMatrix,
-     "fillMatrix",
+     4,
+     {{0x200}, {0x200}, {0x200}, {0x200}},
+     {{0x0}, {0x0}, {0x0}, {0x0}}}, // Overloads: o,o,o,o
+    {OC::LinAlgFillMatrix,
+     "LinAlgFillMatrix",
+     OCC::LinAlgFillMatrix,
+     "linAlgFillMatrix",
      Attribute::None,
-     1,
-     {{0x63}},
-     {{0x0}}}, // Overloads: hfwi
-    {OC::CopyConvertMatrix,
-     "CopyConvertMatrix",
-     OCC::CopyConvertMatrix,
-     "copyConvertMatrix",
+     2,
+     {{0x200}, {0xe7}},
+     {{0x0}, {0x0}}}, // Overloads: o,hfdwil
+    {OC::LinAlgCopyConvertMatrix,
+     "LinAlgCopyConvertMatrix",
+     OCC::LinAlgCopyConvertMatrix,
+     "linAlgCopyConvertMatrix",
      Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixLoadFromDescriptor,
-     "MatrixLoadFromDescriptor",
-     OCC::MatrixLoadFromDescriptor,
-     "matrixLoadFromDescriptor",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixLoadFromMemory,
-     "MatrixLoadFromMemory",
-     OCC::MatrixLoadFromMemory,
-     "matrixLoadFromMemory",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixLength,
-     "MatrixLength",
-     OCC::MatrixLength,
-     "matrixLength",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixGetCoordinate,
-     "MatrixGetCoordinate",
-     OCC::MatrixGetCoordinate,
-     "matrixGetCoordinate",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixGetElement,
-     "MatrixGetElement",
-     OCC::MatrixGetElement,
-     "matrixGetElement",
+     2,
+     {{0x200}, {0x200}},
+     {{0x0}, {0x0}}}, // Overloads: o,o
+    {OC::LinAlgMatrixLoadFromDescriptor,
+     "LinAlgMatrixLoadFromDescriptor",
+     OCC::LinAlgMatrixLoadFromDescriptor,
+     "linAlgMatrixLoadFromDescriptor",
      Attribute::None,
      1,
-     {{0x63}},
-     {{0x0}}}, // Overloads: hfwi
-    {OC::MatrixSetElement,
-     "MatrixSetElement",
-     OCC::MatrixSetElement,
-     "matrixSetElement",
+     {{0x200}},
+     {{0x0}}}, // Overloads: o
+    {OC::LinAlgMatrixLoadFromMemory,
+     "LinAlgMatrixLoadFromMemory",
+     OCC::LinAlgMatrixLoadFromMemory,
+     "linAlgMatrixLoadFromMemory",
+     Attribute::None,
+     2,
+     {{0x200}, {0x4e7}},
+     {{0x0}, {0xe7}}}, // Overloads: o,hfdwil<hfdwil
+    {OC::LinAlgMatrixLength,
+     "LinAlgMatrixLength",
+     OCC::LinAlgMatrixLength,
+     "linAlgMatrixLength",
      Attribute::None,
      1,
-     {{0x63}},
-     {{0x0}}}, // Overloads: hfwi
-    {OC::MatrixStoreToDescriptor,
-     "MatrixStoreToDescriptor",
-     OCC::MatrixStoreToDescriptor,
-     "matrixStoreToDescriptor",
+     {{0x200}},
+     {{0x0}}}, // Overloads: o
+    {OC::LinAlgMatrixGetCoordinate,
+     "LinAlgMatrixGetCoordinate",
+     OCC::LinAlgMatrixGetCoordinate,
+     "linAlgMatrixGetCoordinate",
+     Attribute::None,
+     1,
+     {{0x200}},
+     {{0x0}}}, // Overloads: o
+    {OC::LinAlgMatrixGetElement,
+     "LinAlgMatrixGetElement",
+     OCC::LinAlgMatrixGetElement,
+     "linAlgMatrixGetElement",
+     Attribute::None,
+     2,
+     {{0xe7}, {0x200}},
+     {{0x0}, {0x0}}}, // Overloads: hfdwil,o
+    {OC::LinAlgMatrixSetElement,
+     "LinAlgMatrixSetElement",
+     OCC::LinAlgMatrixSetElement,
+     "linAlgMatrixSetElement",
+     Attribute::None,
+     3,
+     {{0x200}, {0x200}, {0xe7}},
+     {{0x0}, {0x0}, {0x0}}}, // Overloads: o,o,hfdwil
+    {OC::LinAlgMatrixStoreToDescriptor,
+     "LinAlgMatrixStoreToDescriptor",
+     OCC::LinAlgMatrixStoreToDescriptor,
+     "linAlgMatrixStoreToDescriptor",
+     Attribute::None,
+     1,
+     {{0x200}},
+     {{0x0}}}, // Overloads: o
+    {OC::LinAlgMatrixStoreToMemory,
+     "LinAlgMatrixStoreToMemory",
+     OCC::LinAlgMatrixStoreToMemory,
+     "linAlgMatrixStoreToMemory",
+     Attribute::None,
+     2,
+     {{0x200}, {0x4e7}},
+     {{0x0}, {0xe7}}}, // Overloads: o,hfdwil<hfdwil
+    {OC::LinAlgMatrixQueryAccumulatorLayout,
+     "LinAlgMatrixQueryAccumulatorLayout",
+     OCC::LinAlgMatrixQueryAccumulatorLayout,
+     "linAlgMatrixQueryAccumulatorLayout",
      Attribute::None,
      0,
      {},
      {}}, // Overloads: v
-    {OC::MatrixStoreToMemory,
-     "MatrixStoreToMemory",
-     OCC::MatrixStoreToMemory,
-     "matrixStoreToMemory",
+    {OC::LinAlgMatrixMultiply,
+     "LinAlgMatrixMultiply",
+     OCC::LinAlgMatrixMultiply,
+     "linAlgMatrixMultiply",
      Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixQueryAccumulatorLayout,
-     "MatrixQueryAccumulatorLayout",
-     OCC::MatrixQueryAccumulatorLayout,
-     "matrixQueryAccumulatorLayout",
+     3,
+     {{0x200}, {0x200}, {0x200}},
+     {{0x0}, {0x0}, {0x0}}}, // Overloads: o,o,o
+    {OC::LinAlgMatrixAccumulate,
+     "LinAlgMatrixAccumulate",
+     OCC::LinAlgMatrixAccumulate,
+     "linAlgMatrixAccumulate",
      Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixMulOp,
-     "MatrixMulOp",
-     OCC::MatrixMulOp,
-     "matrixMulOp",
+     3,
+     {{0x200}, {0x200}, {0x200}},
+     {{0x0}, {0x0}, {0x0}}}, // Overloads: o,o,o
+    {OC::LinAlgMatVecMul,
+     "LinAlgMatVecMul",
+     OCC::LinAlgMatVecMul,
+     "linAlgMatVecMul",
      Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixAccumulate,
-     "MatrixAccumulate",
-     OCC::MatrixAccumulate,
-     "matrixAccumulate",
+     3,
+     {{0x400}, {0x200}, {0x400}},
+     {{0xe7}, {0x0}, {0xe7}}}, // Overloads: <hfdwil,o,<hfdwil
+    {OC::LinAlgMatVecMulAdd,
+     "LinAlgMatVecMulAdd",
+     OCC::LinAlgMatVecMulAdd,
+     "linAlgMatVecMulAdd",
      Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixVecMul,
-     "MatrixVecMul",
-     OCC::MatrixVecMul,
-     "matrixVecMul",
+     4,
+     {{0x400}, {0x200}, {0x400}, {0x400}},
+     {{0xe7}, {0x0}, {0xe7}, {0xe7}}}, // Overloads: <hfdwil,o,<hfdwil,<hfdwil
+    {OC::LinAlgMatrixAccumulateToDescriptor,
+     "LinAlgMatrixAccumulateToDescriptor",
+     OCC::LinAlgMatrixAccumulateToDescriptor,
+     "linAlgMatrixAccumulateToDescriptor",
+     Attribute::None,
+     1,
+     {{0x200}},
+     {{0x0}}}, // Overloads: o
+    {OC::LinAlgMatrixAccumulateToMemory,
+     "LinAlgMatrixAccumulateToMemory",
+     OCC::LinAlgMatrixAccumulateToMemory,
+     "linAlgMatrixAccumulateToMemory",
+     Attribute::None,
+     2,
+     {{0x200}, {0x4e7}},
+     {{0x0}, {0xe7}}}, // Overloads: o,hfdwil<hfdwil
+    {OC::LinAlgMatrixOuterProduct,
+     "LinAlgMatrixOuterProduct",
+     OCC::LinAlgMatrixOuterProduct,
+     "linAlgMatrixOuterProduct",
+     Attribute::None,
+     3,
+     {{0x200}, {0x400}, {0x400}},
+     {{0x0}, {0xe7}, {0xe7}}}, // Overloads: o,<hfdwil,<hfdwil
+    {OC::LinAlgConvert,
+     "LinAlgConvert",
+     OCC::LinAlgConvert,
+     "linAlgConvert",
      Attribute::None,
      2,
      {{0x400}, {0x400}},
-     {{0x63}, {0x63}}}, // Overloads: <hfwi,<hfwi
-    {OC::MatrixVecMulAdd,
-     "MatrixVecMulAdd",
-     OCC::MatrixVecMulAdd,
-     "matrixVecMulAdd",
+     {{0xe7}, {0xe7}}}, // Overloads: <hfdwil,<hfdwil
+    {OC::LinAlgVectorAccumulateToDescriptor,
+     "LinAlgVectorAccumulateToDescriptor",
+     OCC::LinAlgVectorAccumulateToDescriptor,
+     "linAlgVectorAccumulateToDescriptor",
      Attribute::None,
-     2,
-     {{0x400}, {0x400}},
-     {{0x63}, {0x63}}}, // Overloads: <hfwi,<hfwi
-    {OC::MatrixAccumulateToDescriptor,
-     "MatrixAccumulateToDescriptor",
-     OCC::MatrixAccumulateToDescriptor,
-     "matrixAccumulateToDescriptor",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixAccumulateToMemory,
-     "MatrixAccumulateToMemory",
-     OCC::MatrixAccumulateToMemory,
-     "matrixAccumulateToMemory",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::MatrixOuterProduct,
-     "MatrixOuterProduct",
-     OCC::MatrixOuterProduct,
-     "matrixOuterProduct",
-     Attribute::None,
-     2,
-     {{0x400}, {0x400}},
-     {{0x63}, {0x63}}}, // Overloads: <hfwi,<hfwi
-
-    {OC::LinAlgMatrixReserved0,
-     "LinAlgMatrixReserved0",
-     OCC::Reserved,
-     "reserved",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::LinAlgMatrixReserved1,
-     "LinAlgMatrixReserved1",
-     OCC::Reserved,
-     "reserved",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
-    {OC::LinAlgMatrixReserved2,
-     "LinAlgMatrixReserved2",
-     OCC::Reserved,
-     "reserved",
-     Attribute::None,
-     0,
-     {},
-     {}}, // Overloads: v
+     1,
+     {{0x400}},
+     {{0xe7}}}, // Overloads: <hfdwil
 
     // Debugging
     {OC::DebugBreak,
@@ -3011,11 +2988,298 @@ static const OP::OpCodeProperty ExperimentalOps_OpCodeProps[] = {
      0,
      {},
      {}}, // Overloads: v
-    {OC::IsDebuggerPresent,
-     "IsDebuggerPresent",
-     OCC::IsDebuggerPresent,
-     "isDebuggerPresent",
-     Attribute::ReadOnly,
+    {OC::IsDebuggingEnabled,
+     "IsDebuggingEnabled",
+     OCC::IsDebuggingEnabled,
+     "isDebuggingEnabled",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+};
+static_assert(_countof(CoreOps_OpCodeProps) ==
+                  (size_t)DXIL::CoreOps::OpCode::NumOpCodes,
+              "mismatch in opcode count for CoreOps OpCodeProps");
+static const OP::OpCodeProperty ExperimentalOps_OpCodeProps[] = {
+    // No-op
+    {OC::ExperimentalNop,
+     "ExperimentalNop",
+     OCC::Nop,
+     "nop",
+     Attribute::ReadNone,
+     0,
+     {},
+     {}}, // Overloads: v
+
+    {OC::ReservedE0,
+     "ReservedE0",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE1,
+     "ReservedE1",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE2,
+     "ReservedE2",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE3,
+     "ReservedE3",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE4,
+     "ReservedE4",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE5,
+     "ReservedE5",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE6,
+     "ReservedE6",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE7,
+     "ReservedE7",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE8,
+     "ReservedE8",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE9,
+     "ReservedE9",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE10,
+     "ReservedE10",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE11,
+     "ReservedE11",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE12,
+     "ReservedE12",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE13,
+     "ReservedE13",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE14,
+     "ReservedE14",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE15,
+     "ReservedE15",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE16,
+     "ReservedE16",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE17,
+     "ReservedE17",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE18,
+     "ReservedE18",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE19,
+     "ReservedE19",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE20,
+     "ReservedE20",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE21,
+     "ReservedE21",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE22,
+     "ReservedE22",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE23,
+     "ReservedE23",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE24,
+     "ReservedE24",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE25,
+     "ReservedE25",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE26,
+     "ReservedE26",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE27,
+     "ReservedE27",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE28,
+     "ReservedE28",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE29,
+     "ReservedE29",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE30,
+     "ReservedE30",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE31,
+     "ReservedE31",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE32,
+     "ReservedE32",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
+     0,
+     {},
+     {}}, // Overloads: v
+    {OC::ReservedE33,
+     "ReservedE33",
+     OCC::Reserved,
+     "reserved",
+     Attribute::None,
      0,
      {},
      {}}, // Overloads: v
@@ -3039,6 +3303,7 @@ const char *OP::m_OverloadTypeName[TS_BasicCount] = {
 const char *OP::m_NamePrefix = "dx.op.";
 const char *OP::m_TypePrefix = "dx.types.";
 const char *OP::m_MatrixTypePrefix = "class.matrix."; // Allowed in library
+const char *OP::m_LinAlgNamePrefix = "dx.op.linAlg";
 
 // Keep sync with DXIL::AtomicBinOpCode
 static const char *AtomicBinOpCodeName[] = {
@@ -3164,23 +3429,33 @@ const char *OP::GetOverloadTypeName(unsigned TypeSlot) {
 StringRef OP::GetTypeName(Type *Ty, SmallVectorImpl<char> &Storage) {
   DXASSERT(!Ty->isVoidTy(), "must not pass void type here");
   unsigned TypeSlot = OP::GetTypeSlot(Ty);
+
   if (TypeSlot < TS_BasicCount) {
     return GetOverloadTypeName(TypeSlot);
-  } else if (TypeSlot == TS_UDT) {
+  }
+
+  switch (TypeSlot) {
+  case TS_UDT: {
     if (Ty->isPointerTy())
       Ty = Ty->getPointerElementType();
     StructType *ST = cast<StructType>(Ty);
     return ST->getStructName();
-  } else if (TypeSlot == TS_Object) {
+  }
+  case TS_Object: {
     StructType *ST = cast<StructType>(Ty);
+    if (dxilutil::IsHLSLLinAlgMatrixType(Ty))
+      return (Twine("m") + Twine(dxilutil::GetHLSLLinAlgMatrixTypeMangling(ST)))
+          .toStringRef(Storage);
     return ST->getStructName();
-  } else if (TypeSlot == TS_Vector) {
+  }
+  case TS_Vector: {
     VectorType *VecTy = cast<VectorType>(Ty);
     return (Twine("v") + Twine(VecTy->getNumElements()) +
             Twine(
                 GetOverloadTypeName(OP::GetTypeSlot(VecTy->getElementType()))))
         .toStringRef(Storage);
-  } else if (TypeSlot == TS_Extended) {
+  }
+  case TS_Extended: {
     DXASSERT(isa<StructType>(Ty),
              "otherwise, extended overload type not wrapped in struct type.");
     StructType *ST = cast<StructType>(Ty);
@@ -3195,11 +3470,14 @@ StringRef OP::GetTypeName(Type *Ty, SmallVectorImpl<char> &Storage) {
       OS << GetTypeName(ST->getElementType(I), TempStr);
     }
     return OS.str();
-  } else {
-    raw_svector_ostream OS(Storage);
-    Ty->print(OS);
-    return OS.str();
   }
+  default:
+    break;
+  }
+
+  raw_svector_ostream OS(Storage);
+  Ty->print(OS);
+  return OS.str();
 }
 
 StringRef OP::ConstructOverloadName(Type *Ty, DXIL::OpCode opCode,
@@ -3310,6 +3588,18 @@ bool OP::IsDxilOpFunc(const llvm::Function *F) {
   return IsDxilOpFuncName(F->getName());
 }
 
+bool OP::IsDxilOpLinAlgFuncName(StringRef Name) {
+  return Name.startswith(OP::m_LinAlgNamePrefix);
+}
+
+bool OP::IsDxilOpLinAlgFunc(const llvm::Function *F) {
+  // Test for null to allow IsDxilOpLinAlgFunc(Call.getCalledFunc()) to be
+  // resilient to indirect calls
+  if (F == nullptr || !F->hasName())
+    return false;
+  return IsDxilOpLinAlgFuncName(F->getName());
+}
+
 bool OP::IsDxilOpFuncCallInst(const llvm::Instruction *I) {
   const CallInst *CI = dyn_cast<CallInst>(I);
   if (CI == nullptr)
@@ -3357,11 +3647,10 @@ bool OP::IsDxilOpWave(OpCode C) {
   // WaveReadLaneFirst=118, WaveActiveOp=119, WaveActiveBit=120,
   // WavePrefixOp=121, QuadReadLaneAt=122, QuadOp=123, WaveAllBitCount=135,
   // WavePrefixBitCount=136, WaveMatch=165, WaveMultiPrefixOp=166,
-  // WaveMultiPrefixBitCount=167, QuadVote=222, GetGroupWaveIndex=2147483649,
-  // GetGroupWaveCount=2147483650
+  // WaveMultiPrefixBitCount=167, QuadVote=222, GetGroupWaveIndex=312,
+  // GetGroupWaveCount=313
   return (110 <= op && op <= 123) || (135 <= op && op <= 136) ||
-         (165 <= op && op <= 167) || op == 222 ||
-         (2147483649 <= op && op <= 2147483650);
+         (165 <= op && op <= 167) || op == 222 || (312 <= op && op <= 313);
   // OPCODE-WAVE:END
 }
 
@@ -3378,6 +3667,19 @@ bool OP::IsDxilOpGradient(OpCode C) {
   return (60 <= op && op <= 61) || op == 64 || op == 81 ||
          (83 <= op && op <= 86) || (174 <= op && op <= 175) || op == 255;
   // OPCODE-GRADIENT:END
+}
+
+bool OP::IsDxilOpConvergent(OpCode C) {
+  unsigned op = (unsigned)C;
+  // clang-format off
+  // Python lines need to be not formatted.
+  /* <py::lines('OPCODE-CONVERGENT')>hctdb_instrhelp.get_instrs_pred("op", "is_convergent")</py>*/
+  // clang-format on
+  // OPCODE-CONVERGENT:BEGIN
+  // Instructions: DerivCoarseX=83, DerivCoarseY=84, DerivFineX=85,
+  // DerivFineY=86
+  return (83 <= op && op <= 86);
+  // OPCODE-CONVERGENT:END
 }
 
 bool OP::IsDxilOpFeedback(OpCode C) {
@@ -3928,62 +4230,61 @@ void OP::GetMinShaderModelAndMask(OpCode C, bool bWithTranslation,
         SFLAG(Library) | SFLAG(RayGeneration) | SFLAG(ClosestHit) | SFLAG(Miss);
     return;
   }
-  // Instructions: MatVecMul=305, MatVecMulAdd=306, OuterProductAccumulate=307,
-  // VectorAccumulate=308, ExperimentalNop=2147483648,
-  // RayQuery_CandidateClusterID=2147483652,
-  // RayQuery_CommittedClusterID=2147483653,
-  // RayQuery_CandidateTriangleObjectPosition=2147483656,
-  // RayQuery_CommittedTriangleObjectPosition=2147483657,
-  // CreateMatrix=2147483659, MatrixLoadFromDescriptor=2147483662,
-  // MatrixQueryAccumulatorLayout=2147483670, MatrixVecMul=2147483673,
-  // MatrixVecMulAdd=2147483674, MatrixAccumulateToDescriptor=2147483675,
-  // MatrixOuterProduct=2147483677, DebugBreak=2147483681,
-  // IsDebuggerPresent=2147483682
-  if ((305 <= op && op <= 308) || op == 2147483648 ||
-      (2147483652 <= op && op <= 2147483653) ||
-      (2147483656 <= op && op <= 2147483657) || op == 2147483659 ||
-      op == 2147483662 || op == 2147483670 ||
-      (2147483673 <= op && op <= 2147483675) || op == 2147483677 ||
-      (2147483681 <= op && op <= 2147483682)) {
+  // Instructions: RayQuery_CandidateClusterID=315,
+  // RayQuery_CommittedClusterID=316,
+  // RayQuery_CandidateTriangleObjectPosition=319,
+  // RayQuery_CommittedTriangleObjectPosition=320,
+  // LinAlgMatrixLoadFromDescriptor=325, LinAlgMatrixQueryAccumulatorLayout=333,
+  // LinAlgMatVecMul=336, LinAlgMatVecMulAdd=337,
+  // LinAlgMatrixAccumulateToDescriptor=338, LinAlgMatrixOuterProduct=340,
+  // LinAlgConvert=341, LinAlgVectorAccumulateToDescriptor=342, DebugBreak=343,
+  // IsDebuggingEnabled=344
+  if ((315 <= op && op <= 316) || (319 <= op && op <= 320) || op == 325 ||
+      op == 333 || (336 <= op && op <= 338) || (340 <= op && op <= 344)) {
     major = 6;
     minor = 10;
     return;
   }
-  // Instructions: FillMatrix=2147483660, CopyConvertMatrix=2147483661,
-  // MatrixLoadFromMemory=2147483663, MatrixLength=2147483664,
-  // MatrixGetCoordinate=2147483665, MatrixGetElement=2147483666,
-  // MatrixSetElement=2147483667, MatrixStoreToDescriptor=2147483668,
-  // MatrixStoreToMemory=2147483669, MatrixMulOp=2147483671,
-  // MatrixAccumulate=2147483672, MatrixAccumulateToMemory=2147483676
-  if ((2147483660 <= op && op <= 2147483661) ||
-      (2147483663 <= op && op <= 2147483669) ||
-      (2147483671 <= op && op <= 2147483672) || op == 2147483676) {
+  // Instructions: LinAlgMatrixMultiplyAccumulate=322, LinAlgFillMatrix=323,
+  // LinAlgCopyConvertMatrix=324, LinAlgMatrixLoadFromMemory=326,
+  // LinAlgMatrixLength=327, LinAlgMatrixGetCoordinate=328,
+  // LinAlgMatrixGetElement=329, LinAlgMatrixSetElement=330,
+  // LinAlgMatrixStoreToDescriptor=331, LinAlgMatrixStoreToMemory=332,
+  // LinAlgMatrixMultiply=334, LinAlgMatrixAccumulate=335,
+  // LinAlgMatrixAccumulateToMemory=339
+  if ((322 <= op && op <= 324) || (326 <= op && op <= 332) ||
+      (334 <= op && op <= 335) || op == 339) {
+    major = 6;
+    minor = 10;
+    mask = SFLAG(Compute);
+    return;
+  }
+  // Instructions: GetGroupWaveIndex=312, GetGroupWaveCount=313
+  if ((312 <= op && op <= 313)) {
     major = 6;
     minor = 10;
     mask = SFLAG(Compute) | SFLAG(Mesh) | SFLAG(Amplification);
     return;
   }
-  // Instructions: GetGroupWaveIndex=2147483649, GetGroupWaveCount=2147483650
-  if ((2147483649 <= op && op <= 2147483650)) {
-    major = 6;
-    minor = 10;
-    mask = SFLAG(Compute) | SFLAG(Mesh) | SFLAG(Amplification) | SFLAG(Node);
-    return;
-  }
-  // Instructions: ClusterID=2147483651, TriangleObjectPosition=2147483655
-  if (op == 2147483651 || op == 2147483655) {
+  // Instructions: ClusterID=314, TriangleObjectPosition=318
+  if (op == 314 || op == 318) {
     major = 6;
     minor = 10;
     mask = SFLAG(Library) | SFLAG(AnyHit) | SFLAG(ClosestHit);
     return;
   }
-  // Instructions: HitObject_ClusterID=2147483654,
-  // HitObject_TriangleObjectPosition=2147483658
-  if (op == 2147483654 || op == 2147483658) {
+  // Instructions: HitObject_ClusterID=317, HitObject_TriangleObjectPosition=321
+  if (op == 317 || op == 321) {
     major = 6;
     minor = 10;
     mask =
         SFLAG(Library) | SFLAG(RayGeneration) | SFLAG(ClosestHit) | SFLAG(Miss);
+    return;
+  }
+  // Instructions: ExperimentalNop=2147483648
+  if (op == 2147483648) {
+    major = 6;
+    minor = 11;
     return;
   }
   // OPCODE-SMMASK:END
@@ -4098,9 +4399,8 @@ OP::OP(LLVMContext &Ctx, Module *pModule)
                                             "dx.types.NodeHandle", pModule);
   m_pNodeRecordHandleType = GetOrCreateStructType(
       m_Ctx, Type::getInt8PtrTy(m_Ctx), "dx.types.NodeRecordHandle", pModule);
-  m_pResourcePropertiesType = GetOrCreateStructType(
-      m_Ctx, {Type::getInt32Ty(m_Ctx), Type::getInt32Ty(m_Ctx)},
-      "dx.types.ResourceProperties", pModule);
+  m_pResourcePropertiesType =
+      hlsl::resource_helper::GetResourcePropertiesType(*pModule);
   m_pNodePropertiesType = GetOrCreateStructType(
       m_Ctx, {Type::getInt32Ty(m_Ctx), Type::getInt32Ty(m_Ctx)},
       "dx.types.NodeInfo", pModule);
@@ -4299,11 +4599,13 @@ Function *OP::GetOpFunc(OpCode opCode, Type *pOverloadType) {
 #define A(_x) ArgTypes.emplace_back(_x)
 #define RRT(_y) A(GetResRetType(_y))
 #define CBRT(_y) A(GetCBufferRetType(_y))
+#define VEC2(_y) A(VectorType::get(_y, 2))
 #define VEC4(_y) A(GetStructVectorType(4, _y))
 #define VEC9(_y) A(VectorType::get(_y, 9))
+#define TGSM(_y) A(PointerType::get(_y, DXIL::kTGSMAddrSpace))
 
 // Extended Overload types are wrapped in an anonymous struct
-#define EXT(_y) A(cast<StructType>(pOverloadType)->getElementType(_y))
+#define EXT(_y) cast<StructType>(pOverloadType)->getElementType(_y)
 
   /* <py::lines('OPCODE-OLOAD-FUNCS')>hctdb_instrhelp.get_oloads_funcs()</py>*/
   switch (opCode) { // return     opCode
@@ -6412,58 +6714,21 @@ Function *OP::GetOpFunc(OpCode opCode, Type *pOverloadType) {
     A(pI32);
     break;
 
-    // Linear Algebra Operations
-  case OpCode::MatVecMul:
-    EXT(0);
-    A(pI32);
-    EXT(1);
-    A(pI1);
-    A(pI32);
-    A(pRes);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI1);
-    A(pI32);
-    A(pI1);
-    break;
-  case OpCode::MatVecMulAdd:
-    EXT(0);
-    A(pI32);
-    EXT(1);
-    A(pI1);
-    A(pI32);
-    A(pRes);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI1);
-    A(pI32);
-    A(pRes);
-    A(pI32);
-    A(pI32);
-    A(pI1);
-    break;
-  case OpCode::OuterProductAccumulate:
+    //
+  case OpCode::ReservedD0:
     A(pV);
     A(pI32);
-    EXT(0);
-    EXT(1);
-    A(pRes);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
     break;
-  case OpCode::VectorAccumulate:
+  case OpCode::ReservedD1:
     A(pV);
     A(pI32);
-    A(pETy);
-    A(pRes);
+    break;
+  case OpCode::ReservedD2:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedD3:
+    A(pV);
     A(pI32);
     break;
 
@@ -6485,12 +6750,6 @@ Function *OP::GetOpFunc(OpCode opCode, Type *pOverloadType) {
     A(pI32);
     A(pETy);
     A(pETy);
-    break;
-
-    // No-op
-  case OpCode::ExperimentalNop:
-    A(pV);
-    A(pI32);
     break;
 
     // Group Wave Ops
@@ -6554,154 +6813,158 @@ Function *OP::GetOpFunc(OpCode opCode, Type *pOverloadType) {
     break;
 
     // Linear Algebra Operations
-  case OpCode::CreateMatrix:
+  case OpCode::LinAlgMatrixMultiplyAccumulate:
+    A(EXT(0));
     A(pI32);
-    A(pI32);
+    A(EXT(1));
+    A(EXT(2));
+    A(EXT(3));
     break;
-  case OpCode::FillMatrix:
-    A(pV);
-    A(pI32);
-    A(pI32);
-    A(pETy);
-    break;
-  case OpCode::CopyConvertMatrix:
-    A(pV);
-    A(pI32);
-    A(pI32);
+  case OpCode::LinAlgFillMatrix:
+    A(EXT(0));
     A(pI32);
     A(pI1);
+    A(EXT(1));
     break;
-  case OpCode::MatrixLoadFromDescriptor:
-    A(pV);
+  case OpCode::LinAlgCopyConvertMatrix:
+    A(EXT(0));
     A(pI32);
+    A(EXT(1));
+    A(pI1);
+    break;
+  case OpCode::LinAlgMatrixLoadFromDescriptor:
+    A(pETy);
     A(pI32);
     A(pRes);
     A(pI32);
     A(pI32);
     A(pI32);
-    break;
-  case OpCode::MatrixLoadFromMemory:
-    A(pV);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
     A(pI32);
     break;
-  case OpCode::MatrixLength:
+  case OpCode::LinAlgMatrixLoadFromMemory:
+    A(EXT(0));
+    A(pI32);
+    TGSM(EXT(1));
     A(pI32);
     A(pI32);
     A(pI32);
     break;
-  case OpCode::MatrixGetCoordinate:
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    break;
-  case OpCode::MatrixGetElement:
-    A(pETy);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    break;
-  case OpCode::MatrixSetElement:
-    A(pV);
-    A(pI32);
+  case OpCode::LinAlgMatrixLength:
     A(pI32);
     A(pI32);
     A(pETy);
     break;
-  case OpCode::MatrixStoreToDescriptor:
+  case OpCode::LinAlgMatrixGetCoordinate:
+    VEC2(pI32);
+    A(pI32);
+    A(pETy);
+    A(pI32);
+    break;
+  case OpCode::LinAlgMatrixGetElement:
+    A(EXT(0));
+    A(pI32);
+    A(EXT(1));
+    A(pI32);
+    break;
+  case OpCode::LinAlgMatrixSetElement:
+    A(EXT(0));
+    A(pI32);
+    A(EXT(1));
+    A(pI32);
+    A(EXT(2));
+    break;
+  case OpCode::LinAlgMatrixStoreToDescriptor:
     A(pV);
     A(pI32);
-    A(pI32);
+    A(pETy);
     A(pRes);
     A(pI32);
     A(pI32);
     A(pI32);
+    A(pI32);
     break;
-  case OpCode::MatrixStoreToMemory:
+  case OpCode::LinAlgMatrixStoreToMemory:
     A(pV);
     A(pI32);
-    A(pI32);
-    A(pI32);
+    A(EXT(0));
+    TGSM(EXT(1));
     A(pI32);
     A(pI32);
     A(pI32);
     break;
-  case OpCode::MatrixQueryAccumulatorLayout:
+  case OpCode::LinAlgMatrixQueryAccumulatorLayout:
     A(pI32);
     A(pI32);
     break;
-  case OpCode::MatrixMulOp:
+  case OpCode::LinAlgMatrixMultiply:
+    A(EXT(0));
+    A(pI32);
+    A(EXT(1));
+    A(EXT(2));
+    break;
+  case OpCode::LinAlgMatrixAccumulate:
+    A(EXT(0));
+    A(pI32);
+    A(EXT(1));
+    A(EXT(2));
+    break;
+  case OpCode::LinAlgMatVecMul:
+    A(EXT(0));
+    A(pI32);
+    A(EXT(1));
+    A(pI1);
+    A(EXT(2));
+    A(pI32);
+    break;
+  case OpCode::LinAlgMatVecMulAdd:
+    A(EXT(0));
+    A(pI32);
+    A(EXT(1));
+    A(pI1);
+    A(EXT(2));
+    A(pI32);
+    A(EXT(3));
+    break;
+  case OpCode::LinAlgMatrixAccumulateToDescriptor:
     A(pV);
     A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    break;
-  case OpCode::MatrixAccumulate:
-    A(pV);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    break;
-  case OpCode::MatrixVecMul:
-    EXT(0);
-    A(pI32);
-    A(pI32);
-    EXT(1);
-    A(pI32);
-    break;
-  case OpCode::MatrixVecMulAdd:
-    EXT(0);
-    A(pI32);
-    A(pI32);
-    EXT(1);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    break;
-  case OpCode::MatrixAccumulateToDescriptor:
-    A(pV);
-    A(pI32);
-    A(pI32);
+    A(pETy);
     A(pRes);
     A(pI32);
     A(pI32);
     A(pI32);
-    break;
-  case OpCode::MatrixAccumulateToMemory:
-    A(pV);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
-    A(pI32);
     A(pI32);
     break;
-  case OpCode::MatrixOuterProduct:
+  case OpCode::LinAlgMatrixAccumulateToMemory:
     A(pV);
     A(pI32);
+    A(EXT(0));
+    TGSM(EXT(1));
     A(pI32);
-    EXT(0);
-    EXT(1);
-    break;
-
-    //
-  case OpCode::LinAlgMatrixReserved0:
-    A(pV);
+    A(pI32);
     A(pI32);
     break;
-  case OpCode::LinAlgMatrixReserved1:
-    A(pV);
+  case OpCode::LinAlgMatrixOuterProduct:
+    A(EXT(0));
+    A(pI32);
+    A(pI1);
+    A(EXT(1));
+    A(EXT(2));
+    break;
+  case OpCode::LinAlgConvert:
+    A(EXT(0));
+    A(pI32);
+    A(EXT(1));
+    A(pI32);
     A(pI32);
     break;
-  case OpCode::LinAlgMatrixReserved2:
+  case OpCode::LinAlgVectorAccumulateToDescriptor:
     A(pV);
     A(pI32);
+    A(pRes);
+    A(pI32);
+    A(pI32);
+    A(pETy);
     break;
 
     // Debugging
@@ -6709,8 +6972,152 @@ Function *OP::GetOpFunc(OpCode opCode, Type *pOverloadType) {
     A(pV);
     A(pI32);
     break;
-  case OpCode::IsDebuggerPresent:
+  case OpCode::IsDebuggingEnabled:
     A(pI1);
+    A(pI32);
+    break;
+
+    // No-op
+  case OpCode::ExperimentalNop:
+    A(pV);
+    A(pI32);
+    break;
+
+    //
+  case OpCode::ReservedE0:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE1:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE2:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE3:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE4:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE5:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE6:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE7:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE8:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE9:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE10:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE11:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE12:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE13:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE14:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE15:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE16:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE17:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE18:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE19:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE20:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE21:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE22:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE23:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE24:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE25:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE26:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE27:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE28:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE29:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE30:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE31:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE32:
+    A(pV);
+    A(pI32);
+    break;
+  case OpCode::ReservedE33:
+    A(pV);
     A(pI32);
     break;
   // OPCODE-OLOAD-FUNCS:END
@@ -6852,7 +7259,6 @@ llvm::Type *OP::GetOverloadType(OpCode opCode, llvm::Function *F) {
   case OpCode::Pack4x8:
   case OpCode::HitObject_Invoke:
   case OpCode::HitObject_Attributes:
-  case OpCode::FillMatrix:
     if (FT->getNumParams() <= 2)
       return nullptr;
     return FT->getParamType(2);
@@ -6865,6 +7271,7 @@ llvm::Type *OP::GetOverloadType(OpCode opCode, llvm::Function *F) {
   case OpCode::StorePrimitiveOutput:
   case OpCode::DispatchMesh:
   case OpCode::RawBufferVectorStore:
+  case OpCode::LinAlgVectorAccumulateToDescriptor:
     if (FT->getNumParams() <= 4)
       return nullptr;
     return FT->getParamType(4);
@@ -6886,10 +7293,13 @@ llvm::Type *OP::GetOverloadType(OpCode opCode, llvm::Function *F) {
   case OpCode::WaveActiveAllEqual:
   case OpCode::CreateHandleForLib:
   case OpCode::WaveMatch:
-  case OpCode::VectorAccumulate:
   case OpCode::VectorReduceAnd:
   case OpCode::VectorReduceOr:
   case OpCode::FDot:
+  case OpCode::LinAlgMatrixLength:
+  case OpCode::LinAlgMatrixGetCoordinate:
+  case OpCode::LinAlgMatrixStoreToDescriptor:
+  case OpCode::LinAlgMatrixAccumulateToDescriptor:
     if (FT->getNumParams() <= 1)
       return nullptr;
     return FT->getParamType(1);
@@ -6901,7 +7311,6 @@ llvm::Type *OP::GetOverloadType(OpCode opCode, llvm::Function *F) {
   case OpCode::CalculateLOD:
   case OpCode::ReportHit:
   case OpCode::HitObject_FromRayQueryWithAttrs:
-  case OpCode::MatrixSetElement:
     if (FT->getNumParams() <= 3)
       return nullptr;
     return FT->getParamType(3);
@@ -7008,28 +7417,51 @@ llvm::Type *OP::GetOverloadType(OpCode opCode, llvm::Function *F) {
   case OpCode::ReservedC7:
   case OpCode::ReservedC8:
   case OpCode::ReservedC9:
-  case OpCode::ExperimentalNop:
+  case OpCode::ReservedD0:
+  case OpCode::ReservedD1:
+  case OpCode::ReservedD2:
+  case OpCode::ReservedD3:
   case OpCode::GetGroupWaveIndex:
   case OpCode::GetGroupWaveCount:
   case OpCode::ClusterID:
-  case OpCode::CreateMatrix:
-  case OpCode::CopyConvertMatrix:
-  case OpCode::MatrixLoadFromDescriptor:
-  case OpCode::MatrixLoadFromMemory:
-  case OpCode::MatrixLength:
-  case OpCode::MatrixGetCoordinate:
-  case OpCode::MatrixStoreToDescriptor:
-  case OpCode::MatrixStoreToMemory:
-  case OpCode::MatrixQueryAccumulatorLayout:
-  case OpCode::MatrixMulOp:
-  case OpCode::MatrixAccumulate:
-  case OpCode::MatrixAccumulateToDescriptor:
-  case OpCode::MatrixAccumulateToMemory:
-  case OpCode::LinAlgMatrixReserved0:
-  case OpCode::LinAlgMatrixReserved1:
-  case OpCode::LinAlgMatrixReserved2:
+  case OpCode::LinAlgMatrixQueryAccumulatorLayout:
   case OpCode::DebugBreak:
-  case OpCode::IsDebuggerPresent:
+  case OpCode::IsDebuggingEnabled:
+  case OpCode::ExperimentalNop:
+  case OpCode::ReservedE0:
+  case OpCode::ReservedE1:
+  case OpCode::ReservedE2:
+  case OpCode::ReservedE3:
+  case OpCode::ReservedE4:
+  case OpCode::ReservedE5:
+  case OpCode::ReservedE6:
+  case OpCode::ReservedE7:
+  case OpCode::ReservedE8:
+  case OpCode::ReservedE9:
+  case OpCode::ReservedE10:
+  case OpCode::ReservedE11:
+  case OpCode::ReservedE12:
+  case OpCode::ReservedE13:
+  case OpCode::ReservedE14:
+  case OpCode::ReservedE15:
+  case OpCode::ReservedE16:
+  case OpCode::ReservedE17:
+  case OpCode::ReservedE18:
+  case OpCode::ReservedE19:
+  case OpCode::ReservedE20:
+  case OpCode::ReservedE21:
+  case OpCode::ReservedE22:
+  case OpCode::ReservedE23:
+  case OpCode::ReservedE24:
+  case OpCode::ReservedE25:
+  case OpCode::ReservedE26:
+  case OpCode::ReservedE27:
+  case OpCode::ReservedE28:
+  case OpCode::ReservedE29:
+  case OpCode::ReservedE30:
+  case OpCode::ReservedE31:
+  case OpCode::ReservedE32:
+  case OpCode::ReservedE33:
     return Type::getVoidTy(Ctx);
   case OpCode::QuadVote:
     return IntegerType::get(Ctx, 1);
@@ -7058,33 +7490,70 @@ llvm::Type *OP::GetOverloadType(OpCode opCode, llvm::Function *F) {
   case OpCode::RayQuery_CandidateTriangleObjectPosition:
   case OpCode::RayQuery_CommittedTriangleObjectPosition:
   case OpCode::HitObject_TriangleObjectPosition:
-    // These return <9 x float> vectors directly
+    // These return native vectors directly
     return cast<VectorType>(Ty)->getElementType();
-  case OpCode::MatVecMul:
-  case OpCode::MatVecMulAdd:
-    if (FT->getNumParams() < 2)
+  case OpCode::LinAlgMatrixMultiplyAccumulate:
+    if (FT->getNumParams() < 4)
       return nullptr;
     return llvm::StructType::get(Ctx,
-                                 {FT->getReturnType(), FT->getParamType(1)});
+                                 {FT->getReturnType(), FT->getParamType(1),
+                                  FT->getParamType(2), FT->getParamType(3)});
 
-  case OpCode::OuterProductAccumulate:
-    if (FT->getNumParams() < 3)
-      return nullptr;
-    return llvm::StructType::get(Ctx,
-                                 {FT->getParamType(1), FT->getParamType(2)});
-
-  case OpCode::MatrixVecMul:
-  case OpCode::MatrixVecMulAdd:
+  case OpCode::LinAlgFillMatrix:
     if (FT->getNumParams() < 3)
       return nullptr;
     return llvm::StructType::get(Ctx,
                                  {FT->getReturnType(), FT->getParamType(2)});
 
-  case OpCode::MatrixOuterProduct:
-    if (FT->getNumParams() < 4)
+  case OpCode::LinAlgCopyConvertMatrix:
+  case OpCode::LinAlgMatrixGetElement:
+  case OpCode::LinAlgConvert:
+    if (FT->getNumParams() < 2)
       return nullptr;
     return llvm::StructType::get(Ctx,
-                                 {FT->getParamType(2), FT->getParamType(3)});
+                                 {FT->getReturnType(), FT->getParamType(1)});
+
+  case OpCode::LinAlgMatrixLoadFromMemory:
+    if (FT->getNumParams() < 2)
+      return nullptr;
+    return llvm::StructType::get(
+        Ctx,
+        {FT->getReturnType(), FT->getParamType(1)->getPointerElementType()});
+
+  case OpCode::LinAlgMatrixSetElement:
+  case OpCode::LinAlgMatVecMul:
+    if (FT->getNumParams() < 4)
+      return nullptr;
+    return llvm::StructType::get(
+        Ctx, {FT->getReturnType(), FT->getParamType(1), FT->getParamType(3)});
+
+  case OpCode::LinAlgMatrixStoreToMemory:
+  case OpCode::LinAlgMatrixAccumulateToMemory:
+    if (FT->getNumParams() < 3)
+      return nullptr;
+    return llvm::StructType::get(
+        Ctx,
+        {FT->getParamType(1), FT->getParamType(2)->getPointerElementType()});
+
+  case OpCode::LinAlgMatrixMultiply:
+  case OpCode::LinAlgMatrixAccumulate:
+    if (FT->getNumParams() < 3)
+      return nullptr;
+    return llvm::StructType::get(
+        Ctx, {FT->getReturnType(), FT->getParamType(1), FT->getParamType(2)});
+
+  case OpCode::LinAlgMatVecMulAdd:
+    if (FT->getNumParams() < 6)
+      return nullptr;
+    return llvm::StructType::get(Ctx,
+                                 {FT->getReturnType(), FT->getParamType(1),
+                                  FT->getParamType(3), FT->getParamType(5)});
+
+  case OpCode::LinAlgMatrixOuterProduct:
+    if (FT->getNumParams() < 4)
+      return nullptr;
+    return llvm::StructType::get(
+        Ctx, {FT->getReturnType(), FT->getParamType(2), FT->getParamType(3)});
 
   // OPCODE-OLOAD-TYPES:END
   default:
