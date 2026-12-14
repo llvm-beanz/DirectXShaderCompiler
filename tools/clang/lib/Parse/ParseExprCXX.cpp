@@ -1855,6 +1855,9 @@ void Parser::ParseCXXSimpleTypeSpecifier(DeclSpec &DS) {
 
   // builtin types
   case tok::kw_short:
+    DS.SetTypeSpecWidth(DeclSpec::TSW_short, Loc, PrevSpec, DiagID, Policy);
+    break;
+  case tok::kw_long:
     // HLSL Change Starts - handle certain types as reserved keywords
 HLSLReservedKeyword:
     if (getLangOpts().HLSL) {
@@ -1865,10 +1868,6 @@ HLSLReservedKeyword:
       return;
     }
     // HLSL Change Ends
-    DS.SetTypeSpecWidth(DeclSpec::TSW_short, Loc, PrevSpec, DiagID, Policy);
-    break;
-  case tok::kw_long:
-    if (getLangOpts().HLSL) { goto HLSLReservedKeyword; } // HLSL Change - reserved for HLSL
     DS.SetTypeSpecWidth(DeclSpec::TSW_long, Loc, PrevSpec, DiagID, Policy);
     break;
   case tok::kw___int64:

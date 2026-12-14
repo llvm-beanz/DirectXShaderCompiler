@@ -32,6 +32,8 @@ line upon naming the release. Refer to previous for appropriate section names.
 
 #### HLSL Language
 
+- Added `short` and `unsigned short` integer types with `__has_feature(hlsl_short)`
+  detection, using 32 bits by default and 16 bits with `-enable-16bit-types`.
 - Moved HLSL built-in functions into the `hlsl` namespace under HLSL 202x
   ([#8918](https://github.com/microsoft/DirectXShaderCompiler/issues/8918)).
 

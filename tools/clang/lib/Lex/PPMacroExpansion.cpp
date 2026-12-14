@@ -1185,6 +1185,7 @@ static bool HasFeature(const Preprocessor &PP, const IdentifierInfo *II) {
       .Case("has_trivial_constructor", LangOpts.CPlusPlus)
       .Case("has_trivial_destructor", LangOpts.CPlusPlus)
       .Case("has_virtual_destructor", LangOpts.CPlusPlus)
+      .Case("hlsl_short", LangOpts.HLSL)
       .Case("hlsl_vk_buffer_pointer", LangOpts.SPIRV)
       .Case("is_abstract", LangOpts.CPlusPlus)
       .Case("is_base_of", LangOpts.CPlusPlus)

@@ -23,6 +23,11 @@ void main() {
 // CHECK: %float_n8_80000019 = OpConstant %float -8.80000019
   half c_half_n8_8 = -8.8;
 
+// CHECK: %int_n2 = OpConstant %int -2
+  short c_short_n2 = -2;
+// CHECK: %uint_6 = OpConstant %uint 6
+  unsigned short c_unsigned_short_6 = 6;
+
 // Note: in the absence of "-enable-16bit-type" option,
 // 'min{10|16}float' are translated to
 // 32-bit float in SPIR-V with RelaxedPrecision decoration (checked above).

@@ -24,7 +24,7 @@ constexpr int g_constexpr = 3; // expected-error {{expected unqualified-id}} exp
 friend int f_friend; // expected-error {{'friend' is a reserved keyword in HLSL}}
 
 // Alternate numerics and builtin types.
-short g_short; // expected-error {{'short' is a reserved keyword in HLSL}} expected-error {{HLSL requires a type specifier for all declarations}}
+short g_short;
 long g_long; // expected-error {{'long' is a reserved keyword in HLSL}} expected-error {{HLSL requires a type specifier for all declarations}}
 signed int g_signed_int; // expected-error {{'signed' is a reserved keyword in HLSL}}
 unsigned int g_unsigned_int;

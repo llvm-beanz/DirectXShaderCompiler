@@ -70,4 +70,9 @@ void main() {
   int16_t   c_int16_n16 = -16;
 // CHECK: %short_16 = OpConstant %short 16
   int16_t   c_int16_16 = 16;
+
+// CHECK: %short_n2 = OpConstant %short -2
+  short c_short_n2 = -2;
+// CHECK: %ushort_6 = OpConstant %ushort 6
+  unsigned short c_unsigned_short_6 = 6;
 }

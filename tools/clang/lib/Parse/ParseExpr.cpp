@@ -1255,8 +1255,8 @@ HLSLReservedKeyword:
     if (getLangOpts().HLSL &&
         (SavedKind == tok::kw_wchar_t || SavedKind == tok::kw_char ||
          SavedKind == tok::kw_char16_t || SavedKind == tok::kw_char32_t ||
-         SavedKind == tok::kw_short || SavedKind == tok::kw_long ||
-         SavedKind == tok::kw___int64 || SavedKind == tok::kw___int128 ||
+         SavedKind == tok::kw_long || SavedKind == tok::kw___int64 ||
+         SavedKind == tok::kw___int128 ||
          (SavedKind == tok::kw_typename &&
           getLangOpts().HLSLVersion < hlsl::LangStd::v2021) ||
          SavedKind == tok::kw_typeof)) {

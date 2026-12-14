@@ -1285,7 +1285,11 @@ static QualType ConvertDeclSpecToType(TypeProcessingState &state) {
     if (DS.getTypeSpecSign() != DeclSpec::TSS_unsigned) {
       switch (DS.getTypeSpecWidth()) {
       case DeclSpec::TSW_unspecified: Result = Context.IntTy; break;
-      case DeclSpec::TSW_short:       Result = Context.ShortTy; break;
+      case DeclSpec::TSW_short:
+        Result = S.getLangOpts().HLSL && S.getLangOpts().UseMinPrecision
+                     ? Context.IntTy
+                     : Context.ShortTy;
+        break;
       case DeclSpec::TSW_long:        Result = Context.LongTy; break;
       case DeclSpec::TSW_longlong:
         Result = Context.LongLongTy;
@@ -1304,7 +1308,11 @@ static QualType ConvertDeclSpecToType(TypeProcessingState &state) {
     } else {
       switch (DS.getTypeSpecWidth()) {
       case DeclSpec::TSW_unspecified: Result = Context.UnsignedIntTy; break;
-      case DeclSpec::TSW_short:       Result = Context.UnsignedShortTy; break;
+      case DeclSpec::TSW_short:
+        Result = S.getLangOpts().HLSL && S.getLangOpts().UseMinPrecision
+                     ? Context.UnsignedIntTy
+                     : Context.UnsignedShortTy;
+        break;
       case DeclSpec::TSW_long:        Result = Context.UnsignedLongTy; break;
       case DeclSpec::TSW_longlong:
         Result = Context.UnsignedLongLongTy;
